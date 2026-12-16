@@ -1,0 +1,11 @@
+[package]
+name = "mateus"
+description = "API do Mateus Mais: pedidos, fila com jitter e leitura das respostas"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+nucleo = { path = "../nucleo" }
+serde_json.workspace = true
