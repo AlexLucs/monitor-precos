@@ -1,0 +1,642 @@
+//! A janela do app (fase 3): vitrine, historico e comparar, sobre o banco da fase 2.
+//! Leituras do banco, fotos e checagem rodam em threads; a tela so recebe mensagens.
+
+pub mod historico;
+pub mod modelo;
+pub mod tema;
+pub mod vitrine;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+
+use dados::{Banco, Cartao, PontoSerie};
+use eframe::egui::{self, Color32, CornerRadius, RichText};
+
+use crate::checar::{Opcoes, checar};
+use modelo::{Ordem, filtrar, ordenar, unidade};
+use tema::{AZUL, AZUL_ESCURO, Tema, negrito};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Aba {
+    Produtos,
+    Historico,
+    Comparar,
+}
+
+struct Info {
+    lojas: usize,
+    tem_local: bool,
+}
+
+enum Msg {
+    Vitrine(Result<(Vec<Cartao>, Info), String>),
+    Series(u64, Result<HashMap<String, Vec<PontoSerie>>, String>),
+    Checagem(Result<String, String>),
+    Foto(String, String),
+}
+
+pub struct App {
+    banco: PathBuf,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    aba: Aba,
+    tema: Tema,
+    busca: String,
+    ordem: Ordem,
+    cartoes: Vec<Cartao>,
+    info: Option<Info>,
+    carregando: bool,
+    erro: Option<String>,
+    checando: bool,
+    status: String,
+    fotos: HashMap<String, String>,
+    fotos_pedidas: HashSet<String>,
+    selecionado: Option<String>,
+    periodo: i64,
+    por_unidade: bool,
+    series: HashMap<String, Vec<PontoSerie>>,
+    pedido_series: u64,
+    chave_series: (Vec<String>, i64),
+    comparar: Vec<String>,
+}
+
+/// Inicio do periodo da vitrine (minigraficos de 30 dias).
+const DIAS_VITRINE: i64 = 30;
+
+impl App {
+    pub fn novo(cc: &eframe::CreationContext<'_>, banco: PathBuf) -> App {
+        tema::instalar(&cc.egui_ctx);
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+        Tema::Claro.aplicar(&cc.egui_ctx);
+        let (tx, rx) = channel();
+        let mut app = App {
+            banco,
+            tx,
+            rx,
+            aba: Aba::Produtos,
+            tema: Tema::Claro,
+            busca: String::new(),
+            ordem: Ordem::Desconto,
+            cartoes: Vec::new(),
+            info: None,
+            carregando: false,
+            erro: None,
+            checando: false,
+            status: String::new(),
+            fotos: HashMap::new(),
+            fotos_pedidas: HashSet::new(),
+            selecionado: None,
+            periodo: 30,
+            por_unidade: false,
+            series: HashMap::new(),
+            pedido_series: 0,
+            chave_series: (Vec::new(), 0),
+            comparar: Vec::new(),
+        };
+        app.carregar(&cc.egui_ctx);
+        app
+    }
+
+    fn carregar(&mut self, ctx: &egui::Context) {
+        self.carregando = true;
+        let (tx, banco, ctx) = (self.tx.clone(), self.banco.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = ler_vitrine(&banco);
+            let _ = tx.send(Msg::Vitrine(r));
+            ctx.request_repaint();
+        });
+    }
+
+    fn pedir_series(&mut self, ctx: &egui::Context, bcs: Vec<String>) {
+        let chave = (bcs.clone(), self.periodo);
+        if self.chave_series == chave {
+            return;
+        }
+        self.chave_series = chave;
+        self.pedido_series += 1;
+        let (id, tx, banco, ctx) = (
+            self.pedido_series,
+            self.tx.clone(),
+            self.banco.clone(),
+            ctx.clone(),
+        );
+        let desde = modelo::desde_dias(self.periodo);
+        std::thread::spawn(move || {
+            let r = (|| {
+                let b = Banco::abrir(&banco)?;
+                let mut m = HashMap::new();
+                for bc in bcs {
+                    let s = b.serie(&bc, &desde)?;
+                    m.insert(bc, s);
+                }
+                Ok(m)
+            })();
+            let _ = tx.send(Msg::Series(id, r));
+            ctx.request_repaint();
+        });
+    }
+
+    fn checar_agora(&mut self, ctx: &egui::Context) {
+        self.checando = true;
+        self.status = "checando os preços…".into();
+        let (tx, banco, ctx) = (self.tx.clone(), self.banco.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = checar(&Opcoes {
+                banco: Some(banco),
+                ..Opcoes::default()
+            })
+            .map(|r| {
+                let avisos: usize = r.produtos.iter().map(|p| p.decisao.avisos.len()).sum();
+                format!(
+                    "checagem concluída: {} produtos, {} {} em {:.1} s",
+                    r.produtos.len(),
+                    avisos,
+                    if avisos == 1 { "aviso" } else { "avisos" },
+                    r.tempo.as_secs_f64()
+                )
+            });
+            let _ = tx.send(Msg::Checagem(r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Baixa (ou le do cache) as fotos que faltam, uma por vez, numa thread.
+    fn pedir_fotos(&mut self, ctx: &egui::Context) {
+        let faltam: Vec<(String, String)> = self
+            .cartoes
+            .iter()
+            .filter(|c| !self.fotos_pedidas.contains(&c.barcode))
+            .filter_map(|c| c.foto.clone().map(|f| (c.barcode.clone(), f)))
+            .collect();
+        if faltam.is_empty() {
+            return;
+        }
+        self.fotos_pedidas
+            .extend(faltam.iter().map(|(b, _)| b.clone()));
+        let pasta = pasta_fotos(&self.banco);
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let cliente = mateus::http::Cliente::novo("");
+            for (bc, url) in faltam {
+                let ext = extensao(&url);
+                let arquivo = pasta.join(format!("{bc}.{ext}"));
+                let bytes = match std::fs::read(&arquivo) {
+                    Ok(b) => b,
+                    Err(_) => {
+                        match cliente.baixar(&url, 3 * 1024 * 1024, Duration::from_secs(15)) {
+                            Ok(b) => {
+                                let _ = std::fs::create_dir_all(&pasta);
+                                let _ = std::fs::write(&arquivo, &b);
+                                b
+                            }
+                            Err(_) => continue,
+                        }
+                    }
+                };
+                let uri = format!("bytes://foto/{bc}.{ext}");
+                ctx.include_bytes(uri.clone(), bytes);
+                let _ = tx.send(Msg::Foto(bc, uri));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn receber(&mut self, ctx: &egui::Context) {
+        while let Ok(m) = self.rx.try_recv() {
+            match m {
+                Msg::Vitrine(Ok((c, info))) => {
+                    self.cartoes = c;
+                    self.info = Some(info);
+                    self.carregando = false;
+                    self.erro = None;
+                    self.chave_series = (Vec::new(), 0);
+                    self.pedir_fotos(ctx);
+                }
+                Msg::Vitrine(Err(e)) => {
+                    self.carregando = false;
+                    self.erro = Some(e);
+                }
+                Msg::Series(id, r) if id == self.pedido_series => match r {
+                    Ok(s) => self.series = s,
+                    Err(e) => self.erro = Some(e),
+                },
+                Msg::Series(..) => {}
+                Msg::Checagem(r) => {
+                    self.checando = false;
+                    match r {
+                        Ok(t) => self.status = t,
+                        Err(e) => self.status = format!("erro na checagem: {e}"),
+                    }
+                    self.carregar(ctx);
+                }
+                Msg::Foto(bc, uri) => {
+                    self.fotos.insert(bc, uri);
+                }
+            }
+        }
+    }
+
+    fn topo(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        egui::Panel::top("topo")
+            .exact_size(64.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(AZUL)
+                    .inner_margin(egui::Margin::symmetric(20, 0)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        RichText::new("Monitor de Preços")
+                            .font(negrito(20.0))
+                            .color(Color32::WHITE),
+                    );
+                    ui.add_space(12.0);
+                    if let Some(i) = &self.info {
+                        let local = if i.tem_local {
+                            "localização salva"
+                        } else {
+                            "sem localização"
+                        };
+                        ui.label(
+                            RichText::new(format!("{} lojas · {local}", i.lojas))
+                                .color(Color32::WHITE)
+                                .size(13.0),
+                        );
+                    }
+                    ui.add_space(12.0);
+                    let botao = 150.0;
+                    let largura = (ui.available_width() - botao - 24.0).max(120.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.busca)
+                            .hint_text("Buscar nos produtos monitorados")
+                            .desired_width(largura)
+                            .margin(egui::Margin::symmetric(10, 8)),
+                    );
+                    let texto = if self.checando {
+                        "Checando…"
+                    } else {
+                        "Checar agora"
+                    };
+                    let b = egui::Button::new(RichText::new(texto).font(negrito(14.0)).color(AZUL))
+                        .fill(Color32::WHITE)
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(egui::vec2(botao, 38.0));
+                    if ui.add_enabled(!self.checando, b).clicked() {
+                        self.checar_agora(ctx);
+                    }
+                });
+            });
+        egui::Panel::top("abas")
+            .exact_size(42.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(AZUL_ESCURO)
+                    .inner_margin(egui::Margin::symmetric(20, 0)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    for (aba, nome) in [
+                        (Aba::Produtos, "Produtos"),
+                        (Aba::Historico, "Histórico"),
+                        (Aba::Comparar, "Comparar"),
+                    ] {
+                        let ativo = self.aba == aba;
+                        let t = RichText::new(nome).size(14.0).color(Color32::WHITE);
+                        let t = if ativo { t.font(negrito(14.0)) } else { t };
+                        let b = egui::Button::new(t)
+                            .fill(if ativo {
+                                Color32::from_black_alpha(40)
+                            } else {
+                                Color32::TRANSPARENT
+                            })
+                            .stroke(egui::Stroke::NONE)
+                            .min_size(egui::vec2(0.0, 42.0));
+                        if ui.add(b).clicked() {
+                            self.aba = aba;
+                        }
+                    }
+                    for nome in ["Avisos", "Lojas", "Ajustes"] {
+                        ui.add_enabled(
+                            false,
+                            egui::Button::new(
+                                RichText::new(nome)
+                                    .size(14.0)
+                                    .color(Color32::from_white_alpha(120)),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(egui::Stroke::NONE),
+                        )
+                        .on_disabled_hover_text("na próxima fase");
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        egui::ComboBox::from_id_salt("tema")
+                            .selected_text(RichText::new(format!("Tema: {}", self.tema.texto())))
+                            .show_ui(ui, |ui| {
+                                for t in Tema::TODOS {
+                                    if ui.selectable_value(&mut self.tema, t, t.texto()).clicked() {
+                                        t.aplicar(ctx);
+                                    }
+                                }
+                            });
+                    });
+                });
+            });
+    }
+
+    fn produtos(&mut self, ui: &mut egui::Ui, p: &tema::Paleta) {
+        let mut lista = filtrar(&self.cartoes, &self.busca);
+        ordenar(&mut lista, self.ordem);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("Produtos monitorados")
+                        .font(negrito(20.0))
+                        .color(p.texto),
+                );
+                let ultima = self
+                    .cartoes
+                    .iter()
+                    .filter_map(|c| c.quando.as_deref())
+                    .max()
+                    .map(modelo::data_curta)
+                    .unwrap_or_else(|| "-".into());
+                ui.label(
+                    RichText::new(format!(
+                        "{} produtos · última checagem {ultima}",
+                        self.cartoes.len()
+                    ))
+                    .color(p.fraco),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("ordem")
+                    .selected_text(format!("Ordenar: {}", self.ordem.texto()))
+                    .show_ui(ui, |ui| {
+                        for o in Ordem::TODAS {
+                            ui.selectable_value(&mut self.ordem, o, o.texto());
+                        }
+                    });
+            });
+        });
+        ui.add_space(10.0);
+        if self.cartoes.is_empty() && !self.carregando {
+            ui.label(
+                RichText::new(
+                    "Nenhum produto no banco. Por enquanto, importe os dados do script Python com\n\
+                     monitor-precos --importar <pasta>. O cadastro pela janela chega na próxima fase.",
+                )
+                .color(p.fraco),
+            );
+            return;
+        }
+        let fotos = &self.fotos;
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                if let Some(bc) = vitrine::grade(ui, &lista, p, fotos) {
+                    self.selecionado = Some(bc);
+                    self.aba = Aba::Historico;
+                }
+            });
+    }
+
+    fn lista_lateral(&mut self, ui: &mut egui::Ui, multipla: bool) {
+        let mut lista = filtrar(&self.cartoes, &self.busca);
+        ordenar(&mut lista, Ordem::Nome);
+        let un_ref = self
+            .comparar
+            .first()
+            .and_then(|b| self.cartoes.iter().find(|c| &c.barcode == b))
+            .and_then(unidade);
+        egui::ScrollArea::vertical()
+            .id_salt(("lista", multipla))
+            .show(ui, |ui| {
+                for c in lista {
+                    if multipla {
+                        let marcado = self.comparar.contains(&c.barcode);
+                        let pode = marcado
+                            || (self.comparar.len() < 8
+                                && (un_ref.is_none() || unidade(c) == un_ref));
+                        let mut m = marcado;
+                        let r = ui.add_enabled(pode, egui::Checkbox::new(&mut m, &c.nome));
+                        let r = if pode {
+                            r
+                        } else {
+                            r.on_disabled_hover_text("até 8 produtos, todos da mesma unidade")
+                        };
+                        if r.changed() {
+                            if m {
+                                self.comparar.push(c.barcode.clone());
+                            } else {
+                                self.comparar.retain(|b| b != &c.barcode);
+                            }
+                        }
+                    } else if ui
+                        .selectable_label(
+                            self.selecionado.as_deref() == Some(c.barcode.as_str()),
+                            &c.nome,
+                        )
+                        .clicked()
+                    {
+                        self.selecionado = Some(c.barcode.clone());
+                    }
+                }
+            });
+    }
+
+    fn controles(&mut self, ui: &mut egui::Ui, escala: bool) {
+        ui.horizontal(|ui| {
+            for (d, nome) in historico::PERIODOS {
+                ui.selectable_value(&mut self.periodo, d, nome);
+            }
+            if escala {
+                ui.separator();
+                ui.selectable_value(&mut self.por_unidade, false, "Preço");
+                ui.selectable_value(&mut self.por_unidade, true, "R$ por unidade");
+            }
+        });
+    }
+
+    fn historico(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &tema::Paleta) {
+        if self.selecionado.is_none() {
+            self.selecionado = self.cartoes.first().map(|c| c.barcode.clone());
+        }
+        egui::Panel::left("lista_hist")
+            .resizable(false)
+            .exact_size(220.0)
+            .show(ui, |ui| self.lista_lateral(ui, false));
+        let Some(bc) = self.selecionado.clone() else {
+            return;
+        };
+        let Some(c) = self.cartoes.iter().find(|c| c.barcode == bc).cloned() else {
+            return;
+        };
+        self.pedir_series(ctx, vec![bc.clone()]);
+        ui.label(RichText::new(&c.nome).font(negrito(20.0)).color(p.texto));
+        self.controles(ui, true);
+        let serie = self.series.get(&bc).cloned().unwrap_or_default();
+        ui.horizontal(|ui| {
+            if ui.button("Exportar CSV").clicked() {
+                self.status = match exportar_csv(&self.banco, &c, &serie) {
+                    Ok(cam) => format!("CSV gravado em {}", cam.display()),
+                    Err(e) => format!("CSV: {e}"),
+                };
+            }
+            ui.label(RichText::new(format!("{} checagens no período", serie.len())).color(p.fraco));
+        });
+        historico::grafico_produto(ui, &c, &serie, self.por_unidade, p);
+        ui.add_space(8.0);
+        historico::tabela(ui, &c, &serie, p);
+    }
+
+    fn comparar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &tema::Paleta) {
+        egui::Panel::left("lista_comp")
+            .resizable(false)
+            .exact_size(240.0)
+            .show(ui, |ui| {
+                ui.label(RichText::new("Até 8 produtos da mesma unidade").color(p.fraco));
+                self.lista_lateral(ui, true)
+            });
+        ui.label(
+            RichText::new("Comparar (R$ por unidade)")
+                .font(negrito(20.0))
+                .color(p.texto),
+        );
+        self.controles(ui, false);
+        if self.comparar.is_empty() {
+            ui.label(RichText::new("Marque os produtos na lista ao lado.").color(p.fraco));
+            return;
+        }
+        self.pedir_series(ctx, self.comparar.clone());
+        let itens: Vec<(&Cartao, &[PontoSerie])> = self
+            .comparar
+            .iter()
+            .filter_map(|b| {
+                let c = self.cartoes.iter().find(|c| &c.barcode == b)?;
+                Some((c, self.series.get(b).map(Vec::as_slice).unwrap_or(&[])))
+            })
+            .collect();
+        historico::grafico_comparar(ui, &itens);
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
+        self.receber(ctx);
+        self.topo(ui, ctx);
+        let p = tema::paleta(ctx);
+        egui::Panel::bottom("status")
+            .frame(
+                egui::Frame::new()
+                    .fill(p.cartao)
+                    .inner_margin(egui::Margin::symmetric(20, 4)),
+            )
+            .show(ui, |ui| {
+                let t = match (&self.erro, self.carregando) {
+                    (Some(e), _) => format!("erro: {e}"),
+                    (None, true) => "carregando…".into(),
+                    _ => self.status.clone(),
+                };
+                ui.label(RichText::new(t).size(12.0).color(p.fraco));
+            });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(p.fundo)
+                    .inner_margin(egui::Margin::symmetric(20, 16)),
+            )
+            .show(ui, |ui| match self.aba {
+                Aba::Produtos => self.produtos(ui, &p),
+                Aba::Historico => self.historico(ui, ctx, &p),
+                Aba::Comparar => self.comparar(ui, ctx, &p),
+            });
+    }
+}
+
+fn ler_vitrine(banco: &Path) -> Result<(Vec<Cartao>, Info), String> {
+    let b = Banco::abrir(banco)?;
+    let cartoes = b.vitrine(&modelo::desde_dias(DIAS_VITRINE))?;
+    let info = Info {
+        lojas: b.lojas()?.iter().filter(|l| l.ativa).count(),
+        tem_local: b.local()?.is_some(),
+    };
+    Ok((cartoes, info))
+}
+
+fn pasta_fotos(banco: &Path) -> PathBuf {
+    banco
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+        .join("fotos")
+}
+
+/// Extensao da foto pela URL (sem consulta); jpg se nao souber.
+pub fn extensao(url: &str) -> &'static str {
+    let caminho = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if caminho.ends_with(".png") {
+        "png"
+    } else if caminho.ends_with(".webp") {
+        "webp"
+    } else {
+        "jpg"
+    }
+}
+
+fn exportar_csv(banco: &Path, c: &Cartao, serie: &[PontoSerie]) -> Result<PathBuf, String> {
+    let pasta = banco
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+        .join("exportados");
+    std::fs::create_dir_all(&pasta).map_err(|e| e.to_string())?;
+    let nome: String = c
+        .nome
+        .chars()
+        .map(|ch| if ch.is_alphanumeric() { ch } else { '_' })
+        .collect();
+    let arq = pasta.join(format!(
+        "{nome}-{}.csv",
+        chrono::Local::now().format("%Y%m%d-%H%M")
+    ));
+    // BOM para o Excel abrir com acentos
+    let mut t = String::from("\u{feff}");
+    t.push_str(&modelo::csv(&c.nome, serie));
+    std::fs::write(&arq, t).map_err(|e| e.to_string())?;
+    Ok(arq)
+}
+
+pub fn abrir(banco: PathBuf) -> eframe::Result {
+    let opcoes = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Monitor de Preços")
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([520.0, 400.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Monitor de Preços",
+        opcoes,
+        Box::new(move |cc| Ok(Box::new(App::novo(cc, banco)))),
+    )
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn extensao_da_foto() {
+        assert_eq!(extensao("https://x/a.PNG?tr=w-200"), "png");
+        assert_eq!(extensao("https://x/a.webp"), "webp");
+        assert_eq!(extensao("https://x/a"), "jpg");
+    }
+}

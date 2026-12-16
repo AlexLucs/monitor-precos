@@ -172,6 +172,38 @@ pub struct ResumoProduto {
     pub ultimo: Option<String>,
 }
 
+/// Um ponto da serie de um produto (uma checagem).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PontoSerie {
+    pub quando: String,
+    pub menor: Option<i64>,
+    pub de: Option<i64>,
+    pub marcas: i64,
+}
+
+/// O que a vitrine mostra de um produto: a ultima checagem com resultado.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cartao {
+    pub barcode: String,
+    pub nome: String,
+    pub medida: Option<Medida>,
+    pub alvo: Option<i64>,
+    pub foto: Option<String>,
+    /// Inicio da ultima checagem do produto.
+    pub quando: Option<String>,
+    /// Menor preco agora (unidade de comparacao), None = sem estoque em todas.
+    pub menor: Option<i64>,
+    pub de: Option<i64>,
+    /// Preco por kg/L de produto a granel (o menor ja esta nessa unidade).
+    pub granel: bool,
+    /// Nomes das lojas com o menor preco.
+    pub lojas: Vec<String>,
+    pub campanhas: Vec<String>,
+    /// Ultimo menor avisado (estado).
+    pub avisado: Option<i64>,
+    pub serie: Vec<PontoSerie>,
+}
+
 #[derive(Debug)]
 pub struct Banco {
     con: Connection,
@@ -514,6 +546,120 @@ impl Banco {
         .map_err(erro)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(erro)
+    }
+
+    pub fn salvar_foto(&self, barcode: &str, url: &str) -> Res<()> {
+        self.con
+            .execute(
+                "UPDATE produtos SET foto = ?2 WHERE barcode = ?1",
+                params![barcode, url],
+            )
+            .map(|_| ())
+            .map_err(erro)
+    }
+
+    /// Pontos do produto a partir de `desde` (texto comparavel com o inicio da checagem).
+    pub fn serie(&self, barcode: &str, desde: &str) -> Res<Vec<PontoSerie>> {
+        let mut s = self
+            .con
+            .prepare(
+                "SELECT c.inicio, r.menor, r.de, r.marcas FROM resultados r
+                 JOIN checagens c ON c.id = r.checagem
+                 WHERE r.barcode = ?1 AND c.inicio >= ?2 AND r.motivo != 'sem_dados'
+                 ORDER BY c.inicio, c.id",
+            )
+            .map_err(erro)?;
+        s.query_map(params![barcode, desde], |r| {
+            Ok(PontoSerie {
+                quando: r.get(0)?,
+                menor: r.get(1)?,
+                de: r.get(2)?,
+                marcas: r.get(3)?,
+            })
+        })
+        .map_err(erro)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(erro)
+    }
+
+    /// Produtos ativos com o menor preco da ultima checagem e a serie desde `desde`.
+    pub fn vitrine(&self, desde: &str) -> Res<Vec<Cartao>> {
+        let nomes: HashMap<String, String> = self
+            .lojas()?
+            .into_iter()
+            .map(|l| (l.market_id, l.nome))
+            .collect();
+        let estados = self.estados()?;
+        let mut fotos = self
+            .con
+            .prepare("SELECT barcode, foto FROM produtos")
+            .map_err(erro)?;
+        let fotos: HashMap<String, Option<String>> = fotos
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(erro)?
+            .collect::<Result<_, _>>()
+            .map_err(erro)?;
+        let mut saida = Vec::new();
+        for p in self.produtos()?.into_iter().filter(|p| p.ativo) {
+            let ultimo: Option<(i64, String, Option<i64>, Option<i64>)> = self
+                .con
+                .query_row(
+                    "SELECT c.id, c.inicio, r.menor, r.de FROM resultados r
+                     JOIN checagens c ON c.id = r.checagem
+                     WHERE r.barcode = ?1 AND r.motivo != 'sem_dados'
+                     ORDER BY c.inicio DESC, c.id DESC LIMIT 1",
+                    [&p.barcode],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+                .map_err(erro)?;
+            let (quando, menor, de, mut lojas, mut granel, mut campanhas) =
+                (None, None, None, Vec::new(), false, Vec::new());
+            let (quando, menor, de) = match ultimo {
+                Some((id, q, m, d)) => {
+                    for pr in self.precos_da_checagem(id, &p.barcode)? {
+                        if m.is_some() && pr.situacao == Some(Situacao::Ok) && pr.por_cmp == m {
+                            if pr.por.is_some() && pr.por != pr.por_cmp {
+                                granel = true;
+                            }
+                            lojas.push(nomes.get(&pr.market_id).cloned().unwrap_or(pr.market_id));
+                        }
+                    }
+                    let mut s = self
+                        .con
+                        .prepare(
+                            "SELECT DISTINCT c.titulo FROM campanhas_checagem cc
+                             JOIN campanhas c ON c.id = cc.campanha AND c.market_id = cc.market_id
+                             WHERE cc.checagem = ?1 AND cc.barcode = ?2 ORDER BY c.titulo",
+                        )
+                        .map_err(erro)?;
+                    campanhas = s
+                        .query_map(params![id, p.barcode], |r| r.get(0))
+                        .map_err(erro)?
+                        .collect::<Result<Vec<String>, _>>()
+                        .map_err(erro)?;
+                    (Some(q), m, d)
+                }
+                None => (quando, menor, de),
+            };
+            let serie = self.serie(&p.barcode, desde)?;
+            saida.push(Cartao {
+                foto: fotos.get(&p.barcode).cloned().flatten(),
+                avisado: estados.get(&p.barcode).and_then(|e| e.menor.flatten()),
+                barcode: p.barcode,
+                nome: p.nome,
+                medida: p.medida,
+                alvo: p.alvo,
+                quando,
+                menor,
+                de,
+                granel,
+                lojas,
+                campanhas,
+                serie,
+            });
+        }
+        Ok(saida)
     }
 
     pub(crate) fn escrita(&mut self) -> Res<Transaction<'_>> {
@@ -931,6 +1077,59 @@ mod testes {
         drop(a);
         drop(b);
         let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn vitrine_com_menor_lojas_campanha_e_serie() {
+        let mut b = Banco::em_memoria().expect("banco");
+        b.salvar_lojas(&[loja("a", "Loja A"), loja("b", "Loja B")])
+            .expect("lojas");
+        b.salvar_produtos(&[produto("1", "Salmão"), produto("2", "Nunca checado")])
+            .expect("produtos");
+        b.salvar_foto("1", "https://x/f.jpg").expect("foto");
+        let ok = |m: &str, por: i64, cmp: i64| PrecoGravar {
+            market_id: m.into(),
+            situacao: Some(Situacao::Ok),
+            por: Some(por),
+            por_cmp: Some(cmp),
+            ..PrecoGravar::default()
+        };
+        for (dia, menor) in [("2026-12-15", 11000), ("2026-12-16", 10989)] {
+            let mut c = checagem(vec![ResultadoGravar {
+                barcode: "1".into(),
+                menor: Some(menor),
+                de: Some(20000),
+                motivo: "igual".into(),
+                precos: vec![ok("a", 17582, menor), ok("b", 17582, menor + 1)],
+                campanhas: vec![CampanhaGravar {
+                    id: "c".into(),
+                    market_id: "a".into(),
+                    titulo: "Leve 2".into(),
+                    inicio: None,
+                    fim: None,
+                }],
+                estado: Some(EstadoProduto {
+                    menor: Some(Some(11000)),
+                    ..EstadoProduto::default()
+                }),
+                ..ResultadoGravar::default()
+            }]);
+            c.inicio = format!("{dia}T08:00:00-03:00");
+            b.gravar_checagem(&c).expect("grava");
+        }
+        let v = b.vitrine("2026-12-16").expect("vitrine");
+        assert_eq!(v.len(), 2);
+        let c = &v[0];
+        assert_eq!(
+            (c.menor, c.de, c.avisado),
+            (Some(10989), Some(20000), Some(11000))
+        );
+        assert!(c.granel);
+        assert_eq!(c.lojas, ["Loja A"]);
+        assert_eq!(c.campanhas, ["Leve 2"]);
+        assert_eq!(c.foto.as_deref(), Some("https://x/f.jpg"));
+        assert_eq!(c.serie.len(), 1, "so desde 16/12");
+        assert_eq!((v[1].quando.clone(), v[1].menor), (None, None));
     }
 
     #[test]

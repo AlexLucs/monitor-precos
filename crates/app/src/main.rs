@@ -7,6 +7,7 @@ use app::banco::{importar_pasta, resumo};
 use app::checar::{Opcoes, checar, em_json, em_texto};
 
 const AJUDA: &str = "Uso:
+  monitor-precos [--banco <arquivo.db>]            abre a janela
   monitor-precos --importar <pasta do script Python> [--banco <arquivo.db>]
   monitor-precos --checar [--banco <arquivo.db>] [--local <CEP>] [--arquivo <respostas.json>] [--json]
   monitor-precos --resumo [--banco <arquivo.db>]
@@ -27,6 +28,7 @@ enum Comando {
     Checar(Opcoes),
     Importar(PathBuf, Option<PathBuf>),
     Resumo(Option<PathBuf>),
+    Janela(Option<PathBuf>),
 }
 
 /// Valor da opcao em args[*i]; avanca i.
@@ -73,6 +75,13 @@ fn ler_args(args: &[String]) -> Result<Comando, String> {
         }
         (false, Some(p), false) => Ok(Comando::Importar(p, op.banco)),
         (false, None, true) => Ok(Comando::Resumo(op.banco)),
+        (false, None, false)
+            if args.iter().all(|a| {
+                a == "--banco" || Some(a.as_str()) == op.banco.as_ref().and_then(|b| b.to_str())
+            }) =>
+        {
+            Ok(Comando::Janela(op.banco))
+        }
         (false, None, false) => Err(String::new()),
         _ => Err("escolha um só: --checar, --importar ou --resumo".into()),
     }
@@ -91,6 +100,16 @@ fn main() -> ExitCode {
         }
     };
     let saida = match cmd {
+        Comando::Janela(banco) => {
+            let banco = banco.unwrap_or_else(app::banco::caminho_padrao);
+            return match app::tela::abrir(banco) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("erro na janela: {e}");
+                    ExitCode::from(1)
+                }
+            };
+        }
         Comando::Importar(pasta, banco) => importar_pasta(&pasta, &banco).map(|t| (t, false)),
         Comando::Resumo(banco) => resumo(&banco).map(|t| (t, false)),
         Comando::Checar(op) => checar(&op).map(|r| {
@@ -147,6 +166,12 @@ mod testes {
             Comando::Importar(PathBuf::from("py"), Some(PathBuf::from("b.db")))
         );
         assert_eq!(ler_args(&a(&["--resumo"])).unwrap(), Comando::Resumo(None));
+        assert_eq!(ler_args(&a(&[])).unwrap(), Comando::Janela(None));
+        assert_eq!(
+            ler_args(&a(&["--banco", "b.db"])).unwrap(),
+            Comando::Janela(Some(PathBuf::from("b.db")))
+        );
+        assert!(ler_args(&a(&["--json"])).is_err());
         assert!(ler_args(&a(&["--config", "c"])).is_err());
         assert!(
             ler_args(&a(&["--checar", "--resumo"]))
