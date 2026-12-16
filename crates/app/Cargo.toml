@@ -19,4 +19,16 @@ mateus = { path = "../mateus" }
 dados = { path = "../dados" }
 # Hora local com fuso no Windows para gravar as checagens (MIT/Apache-2.0).
 chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
+# Janela e interface (MIT/Apache). glow (OpenGL) gera um .exe menor que wgpu; decidido na fase 0.
+eframe = { version = "=0.38.1", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
+# Grafico com zoom, arraste e cursor (MIT/Apache). Anda junto com o eframe.
+egui_plot = "=0.39.0"
+# Carregador de imagens para as fotos dos produtos (MIT/Apache).
+egui_extras = { version = "=0.38.1", default-features = false, features = ["image", "webp"] }
+# Decodificacao de JPEG e PNG das fotos (MIT/Apache).
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+
+# So para compilar e testar no Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "=0.38.1", default-features = false, features = ["x11"] }
 serde_json.workspace = true

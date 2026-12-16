@@ -105,6 +105,11 @@ pub(crate) fn checar_no_banco(op: &Opcoes, inicio: Instant) -> Result<Relatorio,
     }
     let nova = nova_checagem(&r, comeco, agora());
     r.gravado = Some(banco.gravar_checagem(&nova)?);
+    for p in &r.produtos {
+        if let Some(f) = &p.resumo.foto {
+            banco.salvar_foto(&p.barcode, f)?;
+        }
+    }
     Ok(r)
 }
 

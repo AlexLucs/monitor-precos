@@ -3,3 +3,4 @@
 pub mod banco;
 pub mod checar;
 pub mod config;
+pub mod tela;
