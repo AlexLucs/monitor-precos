@@ -27,6 +27,8 @@ pub struct Candidato {
     /// Precos com estoque, em centavos (granel: por kg).
     pub precos: Vec<i64>,
     pub foto: Option<String>,
+    /// Preco em cada loja em que aparece (None = sem estoque), para conferir antes de gravar.
+    pub por_loja: Vec<(String, Option<i64>)>,
     /// Tem todas as palavras do termo no nome.
     pub todas: bool,
 }
@@ -63,6 +65,7 @@ pub fn agrupar(termo: &str, lojas: &[String], respostas: &[Option<Vec<Value>>]) 
                         lojas: vec![],
                         precos: vec![],
                         foto: h.foto.as_deref().and_then(url_http),
+                        por_loja: vec![],
                         todas: false,
                     });
                     cands.len() - 1
@@ -75,12 +78,17 @@ pub fn agrupar(termo: &str, lojas: &[String], respostas: &[Option<Vec<Value>>]) 
             if h.granel {
                 c.granel = true;
             }
-            if let Some(p) = preco_por(&h).filter(|_| disponivel(&h)) {
-                let p = match medida_hit(&h).filter(|_| c.granel) {
+            let preco = preco_por(&h).filter(|_| disponivel(&h)).map(|p| {
+                centavos(match medida_hit(&h).filter(|_| c.granel) {
                     Some(md) if md.valor > 0.0 => p / md.valor,
                     _ => p,
-                };
-                c.precos.push(centavos(p));
+                })
+            });
+            if let Some(p) = preco {
+                c.precos.push(p);
+            }
+            if !c.por_loja.iter().any(|(l, _)| l == m) {
+                c.por_loja.push((m.clone(), preco));
             }
         }
     }
@@ -176,6 +184,10 @@ mod testes {
         let cola = &r.candidatos[2];
         assert_eq!(cola.lojas, ["a", "b"]);
         assert_eq!(cola.precos, [900], "sem estoque fica fora dos precos");
+        assert_eq!(
+            cola.por_loja,
+            [("a".to_string(), Some(900)), ("b".to_string(), None)]
+        );
         assert_eq!(r.total, 3);
     }
 

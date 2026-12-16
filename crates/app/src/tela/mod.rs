@@ -1,6 +1,8 @@
 //! A janela do app (fase 3): vitrine, historico e comparar, sobre o banco da fase 2.
 //! Leituras do banco, fotos e checagem rodam em threads; a tela so recebe mensagens.
 
+pub mod formulario;
+pub mod gerenciar;
 pub mod historico;
 pub mod modelo;
 pub mod tema;
@@ -23,6 +25,10 @@ enum Aba {
     Produtos,
     Historico,
     Comparar,
+    Cadastro,
+    Avisos,
+    Lojas,
+    Ajustes,
 }
 
 struct Info {
@@ -35,6 +41,7 @@ enum Msg {
     Series(u64, Result<HashMap<String, Vec<PontoSerie>>, String>),
     Checagem(Result<String, String>),
     Foto(String, String),
+    Ger(gerenciar::MsgG),
 }
 
 pub struct App {
@@ -60,6 +67,7 @@ pub struct App {
     pedido_series: u64,
     chave_series: (Vec<String>, i64),
     comparar: Vec<String>,
+    ger: gerenciar::Gerenciar,
 }
 
 /// Inicio do periodo da vitrine (minigraficos de 30 dias).
@@ -94,8 +102,10 @@ impl App {
             pedido_series: 0,
             chave_series: (Vec::new(), 0),
             comparar: Vec::new(),
+            ger: gerenciar::Gerenciar::default(),
         };
         app.carregar(&cc.egui_ctx);
+        app.carregar_ger(&cc.egui_ctx);
         app
     }
 
@@ -234,6 +244,7 @@ impl App {
                 Msg::Foto(bc, uri) => {
                     self.fotos.insert(bc, uri);
                 }
+                Msg::Ger(m) => self.receber_ger(ctx, m),
             }
         }
     }
@@ -298,10 +309,19 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
+                    let avisos = if self.ger.nao_lidos > 0 {
+                        format!("Avisos ({})", self.ger.nao_lidos)
+                    } else {
+                        "Avisos".to_string()
+                    };
                     for (aba, nome) in [
                         (Aba::Produtos, "Produtos"),
                         (Aba::Historico, "Histórico"),
                         (Aba::Comparar, "Comparar"),
+                        (Aba::Cadastro, "Cadastro"),
+                        (Aba::Avisos, avisos.as_str()),
+                        (Aba::Lojas, "Lojas"),
+                        (Aba::Ajustes, "Ajustes"),
                     ] {
                         let ativo = self.aba == aba;
                         let t = RichText::new(nome).size(14.0).color(Color32::WHITE);
@@ -318,19 +338,6 @@ impl App {
                             self.aba = aba;
                         }
                     }
-                    for nome in ["Avisos", "Lojas", "Ajustes"] {
-                        ui.add_enabled(
-                            false,
-                            egui::Button::new(
-                                RichText::new(nome)
-                                    .size(14.0)
-                                    .color(Color32::from_white_alpha(120)),
-                            )
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(egui::Stroke::NONE),
-                        )
-                        .on_disabled_hover_text("na próxima fase");
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         egui::ComboBox::from_id_salt("tema")
                             .selected_text(RichText::new(format!("Tema: {}", self.tema.texto())))
@@ -338,6 +345,7 @@ impl App {
                                 for t in Tema::TODOS {
                                     if ui.selectable_value(&mut self.tema, t, t.texto()).clicked() {
                                         t.aplicar(ctx);
+                                        self.gravar_tema(ctx, t);
                                     }
                                 }
                             });
@@ -385,8 +393,8 @@ impl App {
         if self.cartoes.is_empty() && !self.carregando {
             ui.label(
                 RichText::new(
-                    "Nenhum produto no banco. Por enquanto, importe os dados do script Python com\n\
-                     monitor-precos --importar <pasta>. O cadastro pela janela chega na próxima fase.",
+                    "Nenhum produto ainda. Escolha as lojas na aba Lojas e adicione produtos na aba\n\
+                     Cadastro (ou importe os dados do script Python com monitor-precos --importar <pasta>).",
                 )
                 .color(p.fraco),
             );
@@ -553,6 +561,10 @@ impl eframe::App for App {
                 Aba::Produtos => self.produtos(ui, &p),
                 Aba::Historico => self.historico(ui, ctx, &p),
                 Aba::Comparar => self.comparar(ui, ctx, &p),
+                Aba::Cadastro => self.aba_cadastro(ui, ctx, &p),
+                Aba::Avisos => self.aba_avisos(ui, ctx, &p),
+                Aba::Lojas => self.aba_lojas(ui, ctx, &p),
+                Aba::Ajustes => self.aba_ajustes(ui, ctx, &p),
             });
     }
 }
