@@ -64,12 +64,12 @@ crates/app/src/config.rs          leitura do _config.json e _estado.json do Pyth
 
 **Interfaces — Produces:**
 - `pub fn num(v: &serde_json::Value) -> Option<f64>` — número ou texto com vírgula; `bool`/`null`/não finito → `None`.
-- `pub fn centavos(reais: f64) -> i64` — `round(v*100)` (round half away from zero, como `round` do Python 3 NÃO: Python usa banker's rounding; usar `(v*100.0).round_ties_even()` para igualar).
+- `pub fn centavos(reais: f64) -> i64` — `(v*100.0).round_ties_even()`, igual ao `int(round(v*100))` do Python 3 (arredondamento bancário).
 - `pub fn reais(c: i64) -> String` — `"1.249,90"` (sem "R$", como o Python).
 - `pub fn normalizar(t: &str) -> String`; `pub fn palavras(t: &str) -> Vec<String>`.
 - `pub enum Unidade { L, Kg, Un }`; `pub struct Medida { pub valor: f64, pub unidade: Unidade }`; `pub fn medida_base(valor: &Value, tipo: &str) -> Option<Medida>` (tabela `UNIDADES` do Python).
 
-- [ ] **Step 1: testes** em `valores.rs`: `medida_1500ml_e_1_5_l` (T1: `1500 ML` → 1,5 L; `500 G` → 0,5 kg; `"unidade"` → Un; `"xx"` → None); `reais_com_milhar` (T3: `0`→`"0,00"`, `124990`→`"1.249,90"`, `-60`→`"-0,60"`); `num_recusa_lixo` (T25: `"9,90"`→9.9, `true`/`null`/`"nan"`/`"inf"`→None); `centavos_arredonda_como_python` (`2.675`→267, `0.125`→12, `0.135`→14).
+- [ ] **Step 1: testes** em `valores.rs`: `medida_1500ml_e_1_5_l` (T1: `1500 ML` → 1,5 L; `500 G` → 0,5 kg; `"unidade"` → Un; `"xx"` → None); `reais_com_milhar` (T3: `0`→`"0,00"`, `124990`→`"1.249,90"`, `-60`→`"-0,60"`); `num_recusa_lixo` (T25: `"9,90"`→9.9, `true`/`null`/`"nan"`/`"inf"`→None); `centavos_arredonda_como_python` (`2.675`→268, `0.125`→12, `0.135`→14 (valores conferidos no Python)).
 - [ ] **Step 2:** `cargo test -p nucleo` falha (funções ausentes).
 - [ ] **Step 3:** implementar. `normalizar`: NFKD + remover não-ASCII + minúsculas + espaços colapsados; sem crate de Unicode — tabela de acentos do português (á à â ã ä é ê í ó ô õ ö ú ü ç e maiúsculas) é suficiente; registrar a escolha no comentário.
 - [ ] **Step 4:** testes passam; fmt, clippy.
