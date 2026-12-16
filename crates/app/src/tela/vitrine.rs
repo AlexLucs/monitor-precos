@@ -78,10 +78,11 @@ fn cartao(
         } else {
             Color32::WHITE
         };
-        img.tint(tint).paint_at(
-            ui,
-            Rect::from_center_size(foto.center(), foto.shrink(6.0).size()),
-        );
+        // mantem a proporcao da foto: o retangulo segue o tamanho calculado
+        let caixa = foto.shrink(6.0).size();
+        let tamanho = img.load_and_calc_size(ui, caixa).unwrap_or(caixa);
+        img.tint(tint)
+            .paint_at(ui, Rect::from_center_size(foto.center(), tamanho));
     } else {
         pt.text(
             foto.center(),

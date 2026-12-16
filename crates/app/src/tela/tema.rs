@@ -63,7 +63,8 @@ pub fn paleta(ctx: &egui::Context) -> Paleta {
             borda: Color32::from_rgb(0xE5, 0xE7, 0xEB),
             texto: Color32::from_rgb(0x1D, 0x29, 0x3D),
             fraco: Color32::from_rgb(0x6A, 0x72, 0x82),
-            foto: Color32::from_rgb(0xF3, 0xF4, 0xF6),
+            // fotos tem fundo branco: a moldura branca evita a caixa cinza em volta
+            foto: Color32::WHITE,
             preco: AZUL,
         }
     }
