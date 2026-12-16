@@ -1,68 +1,87 @@
-//! monitor-precos: fase 1, so o comando --checar.
+//! monitor-precos: linha de comando (checar, importar, resumo).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use app::banco::{importar_pasta, resumo};
 use app::checar::{Opcoes, checar, em_json, em_texto};
 
-const AJUDA: &str =
-    "Uso: monitor-precos --checar --config <_config.json> [--estado <_estado.json>] \
-[--local <local.json>] [--arquivo <respostas.json>] [--json]
+const AJUDA: &str = "Uso:
+  monitor-precos --importar <pasta do script Python> [--banco <arquivo.db>]
+  monitor-precos --checar [--banco <arquivo.db>] [--local <local.json>] [--arquivo <respostas.json>] [--json]
+  monitor-precos --resumo [--banco <arquivo.db>]
+  monitor-precos --checar --config <_config.json> [--estado <_estado.json>] [--local ..] [--arquivo ..] [--json]
 
-  --config   configuração do mateusmais_to_rss (só leitura)
-  --estado   estado do mateusmais_to_rss, para saber o último preço avisado (só leitura)
-  --local    {\"latitude\": .., \"longitude\": .., \"codigo_ibge\": \"..\"} para ler as lojas da API
-  --arquivo  respostas gravadas (--salvar do Python, HAR ou busca) em vez da rede
-  --json     saída em JSON
+  --importar  copia lojas, produtos, estado e histórico do mateusmais_to_rss para o banco (uma vez só)
+  --checar    consulta os preços, mostra o resultado e grava no banco
+  --resumo    dias, checagens, menor e maior preço de cada produto no banco
+  --banco     arquivo do banco (padrão: dados\\monitor-precos.db ao lado do .exe)
+  --local     {\"latitude\": .., \"longitude\": .., \"codigo_ibge\": \"..\"}; com banco, fica guardado nele
+  --arquivo   respostas gravadas (--salvar do Python, HAR ou busca) em vez da rede
+  --json      saída em JSON
+  --config    modo só leitura com os arquivos do Python (nada é gravado)
+  --estado    estado do Python, para o modo --config";
 
-Nada é gravado em disco.";
+#[derive(Debug, PartialEq)]
+enum Comando {
+    Checar(Opcoes),
+    Importar(PathBuf, Option<PathBuf>),
+    Resumo(Option<PathBuf>),
+}
 
-fn ler_args(args: &[String]) -> Result<Opcoes, String> {
+/// Valor da opcao em args[*i]; avanca i.
+fn caminho(args: &[String], i: &mut usize) -> Result<PathBuf, String> {
+    let v = args
+        .get(*i + 1)
+        .map(PathBuf::from)
+        .ok_or(format!("{} precisa de um caminho", args[*i]))?;
+    *i += 1;
+    Ok(v)
+}
+
+fn ler_args(args: &[String]) -> Result<Comando, String> {
     let mut op = Opcoes::default();
     let mut checar = false;
-    let mut config = None;
+    let mut importar = None;
+    let mut resumo = false;
     let mut i = 0;
     while i < args.len() {
-        let valor = |i: usize| {
-            args.get(i + 1)
-                .map(PathBuf::from)
-                .ok_or(format!("{} precisa de um caminho", args[i]))
-        };
         match args[i].as_str() {
             "--checar" => checar = true,
+            "--resumo" => resumo = true,
             "--json" => op.json = true,
-            "--config" => {
-                config = Some(valor(i)?);
-                i += 1;
-            }
-            "--estado" => {
-                op.estado = Some(valor(i)?);
-                i += 1;
-            }
-            "--local" => {
-                op.local = Some(valor(i)?);
-                i += 1;
-            }
-            "--arquivo" => {
-                op.arquivo = Some(valor(i)?);
-                i += 1;
-            }
+            "--importar" => importar = Some(caminho(args, &mut i)?),
+            "--banco" => op.banco = Some(caminho(args, &mut i)?),
+            "--config" => op.config = Some(caminho(args, &mut i)?),
+            "--estado" => op.estado = Some(caminho(args, &mut i)?),
+            "--local" => op.local = Some(caminho(args, &mut i)?),
+            "--arquivo" => op.arquivo = Some(caminho(args, &mut i)?),
             "-h" | "--help" | "/?" => return Err(String::new()),
             outro => return Err(format!("opção desconhecida: {outro}")),
         }
         i += 1;
     }
-    if !checar {
-        return Err(String::new());
+    match (checar, importar, resumo) {
+        (true, None, false) => {
+            if op.config.is_some() && op.banco.is_some() {
+                return Err("use --config (só leitura) ou --banco, não os dois".into());
+            }
+            if op.config.is_none() && op.estado.is_some() {
+                return Err("--estado só vale com --config".into());
+            }
+            Ok(Comando::Checar(op))
+        }
+        (false, Some(p), false) => Ok(Comando::Importar(p, op.banco)),
+        (false, None, true) => Ok(Comando::Resumo(op.banco)),
+        (false, None, false) => Err(String::new()),
+        _ => Err("escolha um só: --checar, --importar ou --resumo".into()),
     }
-    op.config = config.ok_or("--config é obrigatório")?;
-    Ok(op)
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let op = match ler_args(&args) {
-        Ok(op) => op,
+    let cmd = match ler_args(&args) {
+        Ok(c) => c,
         Err(e) => {
             if !e.is_empty() {
                 eprintln!("erro: {e}\n");
@@ -71,17 +90,23 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match checar(&op) {
-        Ok(r) => {
-            if op.json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&em_json(&r)).unwrap_or_default()
-                );
+    let saida = match cmd {
+        Comando::Importar(pasta, banco) => importar_pasta(&pasta, &banco).map(|t| (t, false)),
+        Comando::Resumo(banco) => resumo(&banco).map(|t| (t, false)),
+        Comando::Checar(op) => checar(&op).map(|r| {
+            let falhou = r.etapas.pedidos > 0 && r.etapas.erros >= r.etapas.pedidos;
+            let t = if op.json {
+                serde_json::to_string_pretty(&em_json(&r)).unwrap_or_default()
             } else {
-                println!("{}", em_texto(&r));
-            }
-            if r.etapas.pedidos > 0 && r.etapas.erros >= r.etapas.pedidos {
+                em_texto(&r)
+            };
+            (t, falhou)
+        }),
+    };
+    match saida {
+        Ok((t, falhou)) => {
+            println!("{t}");
+            if falhou {
                 ExitCode::from(1)
             } else {
                 ExitCode::SUCCESS
@@ -104,19 +129,40 @@ mod testes {
 
     #[test]
     fn argumentos() {
-        let op = ler_args(&a(&[
+        let Comando::Checar(op) = ler_args(&a(&[
             "--checar", "--config", "c.json", "--estado", "e.json", "--json",
         ]))
-        .unwrap();
-        assert_eq!(op.config, PathBuf::from("c.json"));
+        .unwrap() else {
+            panic!("esperava checar")
+        };
+        assert_eq!(op.config, Some(PathBuf::from("c.json")));
         assert_eq!(op.estado, Some(PathBuf::from("e.json")));
         assert!(op.json);
+        let Comando::Checar(op) = ler_args(&a(&["--checar"])).unwrap() else {
+            panic!("esperava checar")
+        };
+        assert_eq!((op.config, op.banco), (None, None));
+        assert_eq!(
+            ler_args(&a(&["--importar", "py", "--banco", "b.db"])).unwrap(),
+            Comando::Importar(PathBuf::from("py"), Some(PathBuf::from("b.db")))
+        );
+        assert_eq!(ler_args(&a(&["--resumo"])).unwrap(), Comando::Resumo(None));
+        assert!(ler_args(&a(&["--config", "c"])).is_err());
         assert!(
-            ler_args(&a(&["--checar"]))
+            ler_args(&a(&["--checar", "--resumo"]))
+                .unwrap_err()
+                .contains("um só")
+        );
+        assert!(
+            ler_args(&a(&["--checar", "--estado", "e"]))
                 .unwrap_err()
                 .contains("--config")
         );
-        assert!(ler_args(&a(&["--config", "c"])).is_err());
+        assert!(
+            ler_args(&a(&["--checar", "--config", "c", "--banco", "b"]))
+                .unwrap_err()
+                .contains("não os dois")
+        );
         assert!(
             ler_args(&a(&["--checar", "--config"]))
                 .unwrap_err()

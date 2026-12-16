@@ -2,13 +2,11 @@ target/
 # Dados e configuracao pessoal nunca vao para o repositorio
 /dados/
 *.db
-*.db
 *.sqlite
-_config.json
-_estado.json
-_historico*.json
+*_config*.json
+*_estado.json
+local.json
+*_historico*.json
 fase0_ajustes.txt
 fase0_icone.png
-/dados/
-*.db
 .superpowers/
