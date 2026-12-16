@@ -1,6 +1,8 @@
 //! API nao oficial do Mateus Mais.
 
 pub mod constantes;
+pub mod consulta;
+pub mod fila;
 pub mod http;
 pub mod resposta;
 #[cfg(test)]
