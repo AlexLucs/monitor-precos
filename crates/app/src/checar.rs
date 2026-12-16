@@ -17,7 +17,7 @@ use nucleo::resumo::{Loja, PorLoja, Resumo, grupos_equivalentes, resumir};
 use nucleo::valores::{Unidade, centavos, reais};
 use serde_json::{Value, json};
 
-use crate::config::{Config, Estado, ProdutoCfg, ler_config, ler_estado, ler_local};
+use crate::config::{Config, Estado, ProdutoCfg, ler_config, ler_estado, resolver_local};
 use mateus::lojas::Local;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -140,7 +140,7 @@ pub fn checar(op: &Opcoes) -> Result<Relatorio, String> {
                     Estado::default()
                 }
             };
-            let local = op.local.as_deref().map(ler_local).transpose()?;
+            let local = op.local.as_deref().map(resolver_local).transpose()?;
             calcular(
                 Entrada {
                     cfg,

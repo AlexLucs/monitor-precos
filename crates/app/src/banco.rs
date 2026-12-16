@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::checar::{Entrada, Opcoes, Relatorio, ResultadoProduto, calcular, chave_motivo};
 use crate::config::{
-    Config, Estado, LojaCfg, ProdutoCfg, ler_config, ler_estado, ler_json, ler_local,
+    Config, Estado, LojaCfg, ProdutoCfg, ler_config, ler_estado, ler_json, resolver_local,
 };
 
 /// dados\monitor-precos.db ao lado do .exe (ou na pasta atual, se o .exe nao for achado).
@@ -42,7 +42,7 @@ pub(crate) fn checar_no_banco(op: &Opcoes, inicio: Instant) -> Result<Relatorio,
     let arquivo_banco = caminho(&op.banco);
     let mut banco = Banco::abrir(&arquivo_banco)?;
     if let Some(l) = &op.local {
-        let l = ler_local(l)?;
+        let l = resolver_local(l)?;
         banco.salvar_local(&dados::Local {
             latitude: l.latitude,
             longitude: l.longitude,

@@ -304,6 +304,15 @@ pub fn ler_estado(caminho: &Path) -> (Estado, Option<String>) {
     )
 }
 
+/// --local: um CEP (8 digitos, consultado na AwesomeAPI) ou um arquivo local.json.
+pub fn resolver_local(v: &Path) -> Result<Local, String> {
+    let texto = v.to_string_lossy();
+    match mateus::cep::normalizar_cep(&texto) {
+        Ok(cep) => mateus::cep::local_por_cep(mateus::cep::API_CEP, &cep),
+        Err(_) => ler_local(v),
+    }
+}
+
 /// {"latitude": -1.5, "longitude": -40.2, "codigo_ibge": "123"}
 pub fn ler_local(caminho: &Path) -> Result<Local, String> {
     let v = ler_json(caminho)?;

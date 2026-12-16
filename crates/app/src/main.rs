@@ -8,7 +8,7 @@ use app::checar::{Opcoes, checar, em_json, em_texto};
 
 const AJUDA: &str = "Uso:
   monitor-precos --importar <pasta do script Python> [--banco <arquivo.db>]
-  monitor-precos --checar [--banco <arquivo.db>] [--local <local.json>] [--arquivo <respostas.json>] [--json]
+  monitor-precos --checar [--banco <arquivo.db>] [--local <CEP>] [--arquivo <respostas.json>] [--json]
   monitor-precos --resumo [--banco <arquivo.db>]
   monitor-precos --checar --config <_config.json> [--estado <_estado.json>] [--local ..] [--arquivo ..] [--json]
 
@@ -16,7 +16,7 @@ const AJUDA: &str = "Uso:
   --checar    consulta os preços, mostra o resultado e grava no banco
   --resumo    dias, checagens, menor e maior preço de cada produto no banco
   --banco     arquivo do banco (padrão: dados\\monitor-precos.db ao lado do .exe)
-  --local     {\"latitude\": .., \"longitude\": .., \"codigo_ibge\": \"..\"}; com banco, fica guardado nele
+  --local     CEP (ex.: 65075000) ou arquivo local.json; com banco, fica guardado nele (basta uma vez)
   --arquivo   respostas gravadas (--salvar do Python, HAR ou busca) em vez da rede
   --json      saída em JSON
   --config    modo só leitura com os arquivos do Python (nada é gravado)
