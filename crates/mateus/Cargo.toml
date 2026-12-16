@@ -9,3 +9,5 @@ publish.workspace = true
 [dependencies]
 nucleo = { path = "../nucleo" }
 serde_json.workspace = true
+# HTTP sincrono com TLS (rustls) e gzip, sem runtime assincrono (MIT/Apache-2.0).
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls", "gzip"] }
