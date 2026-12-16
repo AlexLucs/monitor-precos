@@ -7,6 +7,8 @@ use crate::hit::{Campanha, FEED_LINK, Hit, disponivel, link_produto, medida_hit,
 use crate::valores::{Medida, Unidade, centavos};
 
 /// O que uma loja respondeu para um produto. As tres situacoes nunca se misturam.
+// Poucos valores por checagem: o tamanho do Hit nao pesa.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum PorLoja {
     Hit(Hit),
@@ -65,15 +67,15 @@ pub struct Resumo {
 }
 
 /// Dados que precisam bater para duas lojas virarem uma linha.
-fn assinatura(
-    h: &Hit,
-) -> (
+type Assinatura = (
     Option<f64>,
     Option<f64>,
     Option<f64>,
     Option<String>,
     Option<Medida>,
-) {
+);
+
+fn assinatura(h: &Hit) -> Assinatura {
     (
         h.de,
         preco_por(h),
