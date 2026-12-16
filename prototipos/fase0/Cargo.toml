@@ -1,0 +1,41 @@
+[package]
+name = "monitor-precos-fase0"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "Fase 0: prova descartavel de janela, bandeja, aviso clicavel, grafico e inicio com o Windows"
+
+[dependencies]
+# Janela e interface (MIT/Apache). Sem wgpu: o glow (OpenGL) gera um .exe menor.
+eframe = { version = "=0.38.1", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
+# Grafico com zoom, arraste e cursor (MIT/Apache). Tem de andar junto com o eframe.
+egui_plot = "=0.39.0"
+# Para pegar o HWND da janela (MIT/Apache/Zlib). Ja vem com o eframe.
+raw-window-handle = "=0.6.2"
+
+[target.'cfg(windows)'.dependencies]
+# Icone e menu na bandeja (MIT/Apache).
+tray-icon = "=0.28.0"
+# Aviso do Windows com evento de clique (MIT/Apache).
+tauri-winrt-notification = "=0.8.1"
+# Chaves do registro do usuario: Run e AppUserModelId (MIT).
+winreg = "=0.56.0"
+# Mostrar a janela, instancia unica e medida de CPU e memoria (MIT/Apache). Ja vem com o eframe.
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# So para compilar e testar a logica no Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "=0.38.1", default-features = false, features = ["x11"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 3
