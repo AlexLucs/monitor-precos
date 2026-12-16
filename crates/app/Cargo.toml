@@ -1,0 +1,19 @@
+[package]
+name = "app"
+description = "Monitor de Precos: comando --checar (fase 1)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "monitor-precos"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+nucleo = { path = "../nucleo" }
+mateus = { path = "../mateus" }
+serde_json.workspace = true
