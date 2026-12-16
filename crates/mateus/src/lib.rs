@@ -4,6 +4,7 @@ pub mod constantes;
 pub mod consulta;
 pub mod fila;
 pub mod http;
+pub mod lojas;
 pub mod resposta;
 #[cfg(test)]
 pub(crate) mod servidor_teste;
