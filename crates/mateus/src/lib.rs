@@ -1,5 +1,6 @@
 //! API nao oficial do Mateus Mais.
 
+pub mod cep;
 pub mod constantes;
 pub mod consulta;
 pub mod fila;
