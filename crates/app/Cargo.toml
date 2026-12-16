@@ -1,6 +1,6 @@
 [package]
 name = "app"
-description = "Monitor de Precos: comando --checar (fase 1)"
+description = "Monitor de Precos: linha de comando (checar, importar, resumo)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,4 +16,7 @@ path = "src/lib.rs"
 [dependencies]
 nucleo = { path = "../nucleo" }
 mateus = { path = "../mateus" }
+dados = { path = "../dados" }
+# Hora local com fuso no Windows para gravar as checagens (MIT/Apache-2.0).
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 serde_json.workspace = true

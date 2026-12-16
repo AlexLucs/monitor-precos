@@ -1,5 +1,6 @@
 //! O comando --checar: consulta (ou le um arquivo de respostas), aplica as regras e
-//! mostra o resultado por produto. Nada e gravado.
+//! mostra o resultado por produto. Com --config, so le os arquivos do Python; sem ele,
+//! le e grava no banco.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -10,17 +11,21 @@ use mateus::consulta::{Etapas, Pedido, ResultadoLoja, por_codigo};
 use mateus::fila::{Ritmo, Sorteio};
 use mateus::http::Cliente;
 use mateus::lojas::lojas_ext;
-use nucleo::decisao::{Contexto, Decisao, Motivo, TipoAviso, processar};
+use nucleo::decisao::{Contexto, Decisao, EstadoProduto, Motivo, TipoAviso, processar};
 use nucleo::hit::{Hit, melhor_hit};
 use nucleo::resumo::{Loja, PorLoja, Resumo, grupos_equivalentes, resumir};
 use nucleo::valores::{Unidade, centavos, reais};
 use serde_json::{Value, json};
 
-use crate::config::{Estado, ProdutoCfg, ler_config, ler_estado, ler_local};
+use crate::config::{Config, Estado, ProdutoCfg, ler_config, ler_estado, ler_local};
+use mateus::lojas::Local;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Opcoes {
-    pub config: PathBuf,
+    /// Modo so leitura com os arquivos do Python; None = banco.
+    pub config: Option<PathBuf>,
+    /// Banco (padrao: dados\\monitor-precos.db ao lado do .exe).
+    pub banco: Option<PathBuf>,
     pub estado: Option<PathBuf>,
     pub local: Option<PathBuf>,
     pub arquivo: Option<PathBuf>,
@@ -35,6 +40,8 @@ pub struct ResultadoProduto {
     pub decisao: Decisao,
     /// Ultimo menor preco avisado antes desta checagem.
     pub anterior: Option<i64>,
+    /// Estado depois desta checagem.
+    pub estado: EstadoProduto,
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +54,10 @@ pub struct Relatorio {
     pub etapas: Etapas,
     pub tempo: Duration,
     pub origem: String,
+    /// external_code das lojas usado nesta checagem.
+    pub ext: HashMap<String, String>,
+    /// Id da checagem gravada no banco (None = nada gravado).
+    pub gravado: Option<i64>,
 }
 
 pub fn texto_motivo(m: Motivo) -> &'static str {
@@ -66,7 +77,7 @@ pub fn texto_motivo(m: Motivo) -> &'static str {
     }
 }
 
-fn chave_motivo(m: Motivo) -> &'static str {
+pub fn chave_motivo(m: Motivo) -> &'static str {
     match m {
         Motivo::Novo => "novo",
         Motivo::Mudou => "mudou",
@@ -102,22 +113,60 @@ fn do_arquivo(caminho: &std::path::Path, pedidos: &[Pedido]) -> Result<Vec<Resul
         .collect())
 }
 
+/// Entrada da checagem, venha dos arquivos do Python ou do banco.
+pub(crate) struct Entrada {
+    pub(crate) cfg: Config,
+    pub(crate) estado: Estado,
+    pub(crate) local: Option<Local>,
+    pub(crate) avisos: Vec<String>,
+}
+
 pub fn checar(op: &Opcoes) -> Result<Relatorio, String> {
     let inicio = Instant::now();
-    let cfg = ler_config(&op.config)?;
-    let mut avisos = Vec::new();
-    let estado = match &op.estado {
+    match &op.config {
         Some(c) => {
-            let (e, aviso) = ler_estado(c);
-            avisos.extend(aviso);
-            e
+            let cfg = ler_config(c)?;
+            let mut avisos = Vec::new();
+            let estado = match &op.estado {
+                Some(c) => {
+                    let (e, aviso) = ler_estado(c);
+                    avisos.extend(aviso);
+                    e
+                }
+                None => {
+                    avisos.push(
+                        "sem --estado: todos os produtos contam como primeira checagem".to_string(),
+                    );
+                    Estado::default()
+                }
+            };
+            let local = op.local.as_deref().map(ler_local).transpose()?;
+            calcular(
+                Entrada {
+                    cfg,
+                    estado,
+                    local,
+                    avisos,
+                },
+                op,
+                inicio,
+            )
         }
-        None => {
-            avisos
-                .push("sem --estado: todos os produtos contam como primeira checagem".to_string());
-            Estado::default()
-        }
-    };
+        None => crate::banco::checar_no_banco(op, inicio),
+    }
+}
+
+pub(crate) fn calcular(
+    entrada: Entrada,
+    op: &Opcoes,
+    inicio: Instant,
+) -> Result<Relatorio, String> {
+    let Entrada {
+        cfg,
+        estado,
+        local,
+        mut avisos,
+    } = entrada;
     let lojas: Vec<Loja> = cfg
         .lojas
         .iter()
@@ -167,18 +216,16 @@ pub fn checar(op: &Opcoes) -> Result<Relatorio, String> {
         None => {
             let cliente = Cliente::novo(API_BASE);
             let prazo = Instant::now() + PRAZO_REDE;
-            match &op.local {
-                Some(l) => {
-                    let local = ler_local(l)?;
-                    match lojas_ext(&cliente, &local, &ids, prazo) {
-                        Some(e) => ext = e,
-                        None => avisos.push(
-                            "lojas da API sem resposta: usando o código das lojas do estado".into(),
-                        ),
-                    }
-                }
-                None => avisos
-                    .push("sem --local: lojas equivalentes pelo código guardado no estado".into()),
+            match &local {
+                Some(local) => match lojas_ext(&cliente, local, &ids, prazo) {
+                    Some(e) => ext = e,
+                    None => avisos.push(
+                        "lojas da API sem resposta: usando o código das lojas do estado".into(),
+                    ),
+                },
+                None => avisos.push(
+                    "sem localização: lojas equivalentes pelo código guardado no estado".into(),
+                ),
             }
             let (r, et) = por_codigo(
                 &cliente,
@@ -229,6 +276,7 @@ pub fn checar(op: &Opcoes) -> Result<Relatorio, String> {
                 resumo,
                 decisao,
                 anterior,
+                estado: est,
             }
         })
         .collect();
@@ -241,6 +289,8 @@ pub fn checar(op: &Opcoes) -> Result<Relatorio, String> {
         etapas,
         tempo: inicio.elapsed(),
         origem,
+        ext,
+        gravado: None,
     })
 }
 
@@ -332,8 +382,12 @@ fn tabela(r: &Resumo) -> Vec<String> {
 pub fn em_texto(r: &Relatorio) -> String {
     let mut o: Vec<String> = Vec::new();
     o.push(format!(
-        "monitor-precos {} - checagem (nada é gravado)",
-        env!("CARGO_PKG_VERSION")
+        "monitor-precos {} - checagem ({})",
+        env!("CARGO_PKG_VERSION"),
+        match r.gravado {
+            Some(id) => format!("gravado no banco: checagem {id}"),
+            None => "nada é gravado".to_string(),
+        }
     ));
     o.push(format!("origem: {}", r.origem));
     for a in &r.avisos {
@@ -453,6 +507,7 @@ pub fn em_json(r: &Relatorio) -> Value {
 #[cfg(test)]
 mod testes {
     use super::*;
+    use dados::{Banco, LojaDb, ProdutoDb, Situacao};
 
     struct Pasta(PathBuf);
     impl Pasta {
@@ -498,7 +553,8 @@ mod testes {
         let estado = com_estado.then(|| p.gravar("_estado.json", &json!({"publicado": {
             "111": {"menor": 900, "precos": {"m0": 900, "m1": 900}, "camps": [], "lojas": ["m0", "m1"]}}})));
         Opcoes {
-            config,
+            config: Some(config),
+            banco: None,
             estado,
             local: None,
             arquivo: Some(arquivo),
@@ -567,11 +623,81 @@ mod testes {
         let config = p.gravar("_config.json", &json!({"lojas": [], "produtos": []}));
         assert!(
             checar(&Opcoes {
-                config,
+                config: Some(config),
                 ..Opcoes::default()
             })
             .is_err()
         );
+    }
+
+    fn banco_semeado(p: &Pasta) -> PathBuf {
+        let caminho = p.0.join("dados").join("m.db");
+        let mut b = Banco::abrir(&caminho).unwrap();
+        let loja = |id: &str| LojaDb {
+            market_id: id.into(),
+            nome: format!("Loja {id}"),
+            ativa: true,
+            ext: None,
+        };
+        b.salvar_lojas(&[loja("m0"), loja("m1")]).unwrap();
+        let prod = |bc: &str, nome: &str| ProdutoDb {
+            barcode: bc.into(),
+            nome: nome.into(),
+            medida: None,
+            alvo: None,
+            ativo: true,
+        };
+        b.salvar_produtos(&[
+            prod("111", "Coca"),
+            prod("222", "Leite"),
+            prod("333", "Sumido"),
+        ])
+        .unwrap();
+        caminho
+    }
+
+    #[test]
+    fn checar_com_banco_grava_e_a_segunda_e_igual() {
+        let p = Pasta::nova("d");
+        let mut op = cenario(&p, false);
+        op.config = None;
+        op.banco = Some(banco_semeado(&p));
+        let r = checar(&op).unwrap();
+        assert!(r.gravado.is_some());
+        assert_eq!(r.produtos[0].decisao.motivo, Motivo::Novo);
+        let t = em_texto(&r);
+        assert!(t.contains("gravado no banco"), "{t}");
+        let b = Banco::abrir(op.banco.as_ref().unwrap()).unwrap();
+        assert_eq!(b.contar("checagens").unwrap(), 1);
+        assert_eq!(b.contar("resultados").unwrap(), 3);
+        assert_eq!(b.contar("avisos").unwrap(), 2);
+        assert_eq!(b.estados().unwrap()["111"].menor, Some(Some(850)));
+        let precos = b.precos_da_checagem(1, "222").unwrap();
+        assert_eq!(
+            precos.iter().map(|x| x.situacao).collect::<Vec<_>>(),
+            [Some(Situacao::Ok), Some(Situacao::SemEstoque)]
+        );
+        let sumido = b.precos_da_checagem(1, "333").unwrap();
+        assert!(
+            sumido
+                .iter()
+                .all(|x| x.situacao == Some(Situacao::SemProduto))
+        );
+        drop(b);
+        let r = checar(&op).unwrap();
+        assert_eq!(r.produtos[0].decisao.motivo, Motivo::Igual);
+        assert_eq!(r.produtos[0].anterior, Some(850));
+    }
+
+    #[test]
+    fn banco_vazio_pede_importar() {
+        let p = Pasta::nova("e");
+        let op = Opcoes {
+            banco: Some(p.0.join("vazio.db")),
+            ..Opcoes::default()
+        };
+        let e = checar(&op).unwrap_err();
+        assert!(e.contains("--importar"), "{e}");
     }
 
     #[test]
