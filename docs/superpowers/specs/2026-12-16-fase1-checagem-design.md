@@ -1,13 +1,13 @@
 # Fase 1: checagem (núcleo + API) — desenho
 
-**Data:** 16/12/2026 · **Situação:** aguardando aprovação do Leon.
+**Data:** 16/12/2026 · **Situação:** aguardando aprovação do usuário.
 Regras de preço, API e banco detalhados ficam no `context.md` do projeto; este
 documento registra o que a fase 1 entrega e as decisões novas.
 
 ## Por quê
 
 O sistema atual tem limite de itens, porque junta tudo num pedido só (140 consultas = 21 s).
-Leon quer, em ordem: **sem limite prático** (até ~100 produtos em várias lojas), **veloz** e,
+o usuário quer, em ordem: **sem limite prático** (até ~100 produtos em várias lojas), **veloz** e,
 depois, **mais bonito**. A fase 1 resolve o motor; a aparência é da fase 3.
 
 ## Objetivos da fase 1
@@ -34,7 +34,7 @@ bloqueio deliberado.
 | B. Fila adaptativa | N sobe/desce conforme o site responde | Mais rápida; difícil de prever e testar |
 | **C. Espalhada (escolhida)** | Cada produto tem seu horário; o motor checa o que venceu | Sem pico; exige agenda por produto |
 
-**Escolha do Leon:** C, com intervalos previsíveis. A fila da A roda por baixo (despacho).
+**Escolha do usuário:** C, com intervalos previsíveis. A fila da A roda por baixo (despacho).
 B fica como evolução possível.
 
 ## Decisões
@@ -78,6 +78,6 @@ Formato exato da saída do `--checar`; nomes internos; como gravar respostas de 
 sem localização; escolha entre `ureq` com threads (proposta do `context.md`) e alternativa,
 justificando.
 
-## Pendências do Leon
+## Pendências do usuário
 Nenhuma para começar a fase 1. Coordenadas ficam fora do repositório (arquivo local
 ignorado pelo git).

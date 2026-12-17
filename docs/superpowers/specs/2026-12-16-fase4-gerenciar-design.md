@@ -1,6 +1,6 @@
 # Fase 4: gerenciar pela janela — desenho
 
-**Data:** 16/12/2026 · **Situação:** aguardando aprovação do Leon.
+**Data:** 16/12/2026 · **Situação:** aguardando aprovação do usuário.
 
 ## Por quê
 Hoje produtos e lojas só entram pela importação do Python. A fase 4 permite cuidar de
