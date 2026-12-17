@@ -1,6 +1,7 @@
 //! Migracoes numeradas. Cada uma roda uma vez, na ordem, dentro de uma transacao.
 
-pub const MIGRACOES: &[&str] = &[r#"
+pub const MIGRACOES: &[&str] = &[
+    r#"
 CREATE TABLE lojas (
     market_id TEXT PRIMARY KEY,
     nome TEXT NOT NULL,
@@ -97,4 +98,12 @@ CREATE TABLE estado_produto (
     aviso_sumido INTEGER NOT NULL,
     espera INTEGER NOT NULL
 );
-"#];
+"#,
+    r#"
+ALTER TABLE produtos ADD COLUMN intervalo_min INTEGER;
+ALTER TABLE produtos ADD COLUMN removido INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE lojas ADD COLUMN disponivel INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE lojas ADD COLUMN distancia REAL;
+CREATE INDEX avisos_lido ON avisos (lido, id);
+"#,
+];

@@ -1,5 +1,8 @@
 //! monitor-precos: linha de comando (checar, importar, resumo).
 
+// Sem janela de terminal no Windows; a linha de comando se liga ao terminal de quem chamou.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -7,6 +10,7 @@ use app::banco::{importar_pasta, resumo};
 use app::checar::{Opcoes, checar, em_json, em_texto};
 
 const AJUDA: &str = "Uso:
+  monitor-precos [--banco <arquivo.db>] [--bandeja] abre a janela (--bandeja: só o ícone)
   monitor-precos --importar <pasta do script Python> [--banco <arquivo.db>]
   monitor-precos --checar [--banco <arquivo.db>] [--local <CEP>] [--arquivo <respostas.json>] [--json]
   monitor-precos --resumo [--banco <arquivo.db>]
@@ -27,6 +31,7 @@ enum Comando {
     Checar(Opcoes),
     Importar(PathBuf, Option<PathBuf>),
     Resumo(Option<PathBuf>),
+    Janela(Option<PathBuf>, bool),
 }
 
 /// Valor da opcao em args[*i]; avanca i.
@@ -44,6 +49,7 @@ fn ler_args(args: &[String]) -> Result<Comando, String> {
     let mut checar = false;
     let mut importar = None;
     let mut resumo = false;
+    let mut bandeja = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -56,6 +62,7 @@ fn ler_args(args: &[String]) -> Result<Comando, String> {
             "--estado" => op.estado = Some(caminho(args, &mut i)?),
             "--local" => op.local = Some(caminho(args, &mut i)?),
             "--arquivo" => op.arquivo = Some(caminho(args, &mut i)?),
+            "--bandeja" => bandeja = true,
             "-h" | "--help" | "/?" => return Err(String::new()),
             outro => return Err(format!("opção desconhecida: {outro}")),
         }
@@ -73,13 +80,59 @@ fn ler_args(args: &[String]) -> Result<Comando, String> {
         }
         (false, Some(p), false) => Ok(Comando::Importar(p, op.banco)),
         (false, None, true) => Ok(Comando::Resumo(op.banco)),
+        (false, None, false)
+            if args.iter().all(|a| {
+                a == "--banco"
+                    || a == "--bandeja"
+                    || Some(a.as_str()) == op.banco.as_ref().and_then(|b| b.to_str())
+            }) =>
+        {
+            Ok(Comando::Janela(op.banco, bandeja))
+        }
         (false, None, false) => Err(String::new()),
         _ => Err("escolha um só: --checar, --importar ou --resumo".into()),
     }
 }
 
+/// No Windows o .exe nao tem console proprio: com argumentos de linha de comando, usa o
+/// terminal (PowerShell) de onde foi chamado para mostrar a saida.
+#[cfg(windows)]
+fn ligar_terminal(args: &[String]) {
+    let so_janela = args
+        .iter()
+        .all(|a| a == "--bandeja" || a == "--banco" || !a.starts_with("--"));
+    if !so_janela {
+        // SAFETY: chamada simples da API do Windows, sem ponteiros
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(
+                windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn ligar_terminal(_: &[String]) {}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    ligar_terminal(&args);
+    // usado pelo workflow de versoes para o icone do instalador
+    if let [a, arq] = args.as_slice()
+        && a == "--gravar-icone"
+    {
+        return match std::fs::write(arq, app::icone::ico(&[16, 24, 32, 48, 64, 256])) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("erro: {e}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    if args.iter().any(|a| a == "--versao") {
+        println!("monitor-precos {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let cmd = match ler_args(&args) {
         Ok(c) => c,
         Err(e) => {
@@ -91,6 +144,21 @@ fn main() -> ExitCode {
         }
     };
     let saida = match cmd {
+        Comando::Janela(banco, bandeja) => {
+            // ja aberto: a outra instancia aparece e esta sai
+            let Some(unica) = app::sistema::instancia_unica() else {
+                return ExitCode::SUCCESS;
+            };
+            app::sistema::definir_identidade();
+            let banco = banco.unwrap_or_else(app::banco::caminho_padrao);
+            return match app::tela::abrir(banco, bandeja, unica) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("erro na janela: {e}");
+                    ExitCode::from(1)
+                }
+            };
+        }
         Comando::Importar(pasta, banco) => importar_pasta(&pasta, &banco).map(|t| (t, false)),
         Comando::Resumo(banco) => resumo(&banco).map(|t| (t, false)),
         Comando::Checar(op) => checar(&op).map(|r| {
@@ -147,6 +215,16 @@ mod testes {
             Comando::Importar(PathBuf::from("py"), Some(PathBuf::from("b.db")))
         );
         assert_eq!(ler_args(&a(&["--resumo"])).unwrap(), Comando::Resumo(None));
+        assert_eq!(ler_args(&a(&[])).unwrap(), Comando::Janela(None, false));
+        assert_eq!(
+            ler_args(&a(&["--bandeja"])).unwrap(),
+            Comando::Janela(None, true)
+        );
+        assert_eq!(
+            ler_args(&a(&["--banco", "b.db"])).unwrap(),
+            Comando::Janela(Some(PathBuf::from("b.db")), false)
+        );
+        assert!(ler_args(&a(&["--json"])).is_err());
         assert!(ler_args(&a(&["--config", "c"])).is_err());
         assert!(
             ler_args(&a(&["--checar", "--resumo"]))
