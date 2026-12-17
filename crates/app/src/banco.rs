@@ -20,13 +20,74 @@ use crate::config::{
 };
 
 /// dados\monitor-precos.db ao lado do .exe (ou na pasta atual, se o .exe nao for achado).
-pub fn caminho_padrao() -> PathBuf {
+pub const ARQUIVO_BANCO: &str = "monitor-precos.db";
+pub const NOME_PASTA: &str = "Monitor de Preços";
+
+/// Pasta do .exe.
+pub fn pasta_exe() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(Path::to_path_buf))
         .unwrap_or_default()
-        .join("dados")
-        .join("monitor-precos.db")
+}
+
+/// Pasta dos dados: `dados` ao lado do .exe se ela existir (modo portatil, como
+/// C:\teste-mp) ou se nao houver LOCALAPPDATA; senao %LOCALAPPDATA%\Monitor de Precos.
+pub fn pasta_dados(exe: &Path, local_appdata: Option<&Path>) -> PathBuf {
+    let portatil = exe.join("dados");
+    match local_appdata {
+        Some(l) if !portatil.is_dir() => l.join(NOME_PASTA),
+        _ => portatil,
+    }
+}
+
+/// Instalado pelo instalador (tem o desinstalador do Inno Setup ao lado).
+pub fn instalado() -> bool {
+    pasta_exe().join("unins000.exe").is_file()
+}
+
+pub fn caminho_padrao() -> PathBuf {
+    let l = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    pasta_dados(&pasta_exe(), l.as_deref()).join(ARQUIVO_BANCO)
+}
+
+/// Copia um banco de outra pasta (arquivo .db ou pasta que tenha monitor-precos.db) para
+/// `destino`, junto com as fotos. So se o destino ainda nao tiver produtos.
+pub fn copiar_banco(origem: &Path, destino: &Path) -> Result<String, String> {
+    let origem = if origem.is_dir() {
+        origem.join(ARQUIVO_BANCO)
+    } else {
+        origem.to_path_buf()
+    };
+    if !origem.is_file() {
+        return Err(format!("não achei o banco em {}", origem.display()));
+    }
+    if origem == destino {
+        return Err("é o mesmo banco que já está em uso".into());
+    }
+    // confere que abre e tem produtos
+    let n = Banco::abrir(&origem)?.produtos()?.len();
+    if destino.is_file() && !Banco::abrir(destino)?.produtos()?.is_empty() {
+        return Err("o banco atual já tem produtos; nada foi copiado".into());
+    }
+    let pasta = destino.parent().ok_or("pasta de destino inválida")?;
+    std::fs::create_dir_all(pasta).map_err(|e| e.to_string())?;
+    let tmp = destino.with_extension("db.copiando");
+    std::fs::copy(&origem, &tmp).map_err(|e| format!("cópia falhou: {e}"))?;
+    for ext in ["db-wal", "db-shm"] {
+        let _ = std::fs::remove_file(destino.with_extension(ext));
+    }
+    std::fs::rename(&tmp, destino).map_err(|e| format!("cópia falhou: {e}"))?;
+    if let Some(fotos) = origem.parent().map(|p| p.join("fotos"))
+        && let Ok(itens) = std::fs::read_dir(&fotos)
+    {
+        let alvo = pasta.join("fotos");
+        let _ = std::fs::create_dir_all(&alvo);
+        for f in itens.flatten() {
+            let _ = std::fs::copy(f.path(), alvo.join(f.file_name()));
+        }
+    }
+    Ok(format!("banco copiado: {n} produtos"))
 }
 
 /// Hora local com fuso, ex.: 2026-12-16T08:00:03-03:00.
@@ -406,6 +467,59 @@ pub fn resumo(banco: &Option<PathBuf>) -> Result<String, String> {
         b.contar("avisos")?
     ));
     Ok(o.join("\n"))
+}
+
+#[cfg(test)]
+mod testes_pasta {
+    use super::*;
+
+    fn tmp(nome: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("mp-pasta-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).expect("tmp");
+        p
+    }
+
+    #[test]
+    fn portatil_quando_ha_dados_ao_lado() {
+        let exe = tmp("exe");
+        let l = tmp("local");
+        assert_eq!(pasta_dados(&exe, Some(&l)), l.join(NOME_PASTA));
+        assert_eq!(pasta_dados(&exe, None), exe.join("dados"));
+        std::fs::create_dir_all(exe.join("dados")).expect("dados");
+        assert_eq!(pasta_dados(&exe, Some(&l)), exe.join("dados"));
+    }
+
+    #[test]
+    fn copia_banco_so_para_destino_vazio() {
+        let a = tmp("origem");
+        let b = tmp("destino");
+        let mut o = Banco::abrir(&a.join(ARQUIVO_BANCO)).expect("o");
+        o.salvar_produtos(&[dados::ProdutoDb {
+            barcode: "1".into(),
+            nome: "A".into(),
+            medida: None,
+            alvo: None,
+            ativo: true,
+        }])
+        .expect("p");
+        drop(o);
+        std::fs::create_dir_all(a.join("fotos")).expect("f");
+        std::fs::write(a.join("fotos").join("1.jpg"), b"x").expect("foto");
+        let destino = b.join("novo").join(ARQUIVO_BANCO);
+        assert!(
+            copiar_banco(&a, &destino)
+                .expect("copia")
+                .contains("1 produtos")
+        );
+        assert!(b.join("novo").join("fotos").join("1.jpg").is_file());
+        assert!(
+            copiar_banco(&a, &destino)
+                .unwrap_err()
+                .contains("já tem produtos")
+        );
+        assert!(copiar_banco(&b, &destino).is_err());
+    }
 }
 
 #[cfg(test)]

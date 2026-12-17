@@ -109,6 +109,7 @@ pub struct Gerenciar {
     aviso: Tempo,
     erro_ajustes: Option<String>,
     pub fechar_bandeja: bool,
+    copiar_de: String,
     avisos_ligados: bool,
     inicia_windows: bool,
     // operacoes
@@ -1248,6 +1249,73 @@ impl App {
                 (Err(e), _) | (_, Err(e)) => self.ger.erro_ajustes = Some(e),
             }
         }
+        self.sobre(ui, ctx, p);
+    }
+
+    fn sobre(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
+        ui.add_space(24.0);
+        ui.separator();
+        ui.label(RichText::new("Sobre").font(negrito(16.0)).color(p.texto));
+        ui.add_space(4.0);
+        let pasta = self
+            .banco
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        egui::Grid::new("sobre")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Versão");
+                ui.label(format!(
+                    "{}{}",
+                    env!("CARGO_PKG_VERSION"),
+                    if crate::banco::instalado() {
+                        " (instalado)"
+                    } else {
+                        " (portátil)"
+                    }
+                ));
+                ui.end_row();
+                ui.label("Pasta dos dados");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(pasta.display().to_string()).color(p.fraco));
+                    if ui.button("Abrir").clicked() {
+                        crate::sistema::abrir_pasta(&pasta);
+                    }
+                });
+                ui.end_row();
+                ui.label("Trazer banco");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.ger.copiar_de)
+                            .hint_text(r"pasta antiga, ex.: C:\teste-mp\dados")
+                            .desired_width(280.0),
+                    );
+                    let pode = !self.ger.copiar_de.trim().is_empty() && !self.ger.gravando;
+                    if ui.add_enabled(pode, egui::Button::new("Copiar")).clicked() {
+                        let origem = std::path::PathBuf::from(self.ger.copiar_de.trim());
+                        let destino = self.banco.clone();
+                        // sem abrir o banco antes: no Windows arquivo aberto nao pode ser trocado
+                        self.ger.gravando = true;
+                        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+                        std::thread::spawn(move || {
+                            let r = crate::banco::copiar_banco(&origem, &destino);
+                            let _ = tx.send(Msg::Ger(MsgG::Feito(r)));
+                            ctx.request_repaint();
+                        });
+                    }
+                });
+                ui.end_row();
+            });
+        ui.label(
+            RichText::new(
+                "Para usar os dados de outra pasta, feche o app que estiver usando ela e copie. \
+                 Só funciona enquanto este banco ainda não tem produtos.",
+            )
+            .size(12.0)
+            .color(p.fraco),
+        );
     }
 }
 
