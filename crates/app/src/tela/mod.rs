@@ -617,7 +617,7 @@ impl eframe::App for App {
                     (None, true) => "carregando…".into(),
                     _ => self.status.clone(),
                 };
-                ui.label(RichText::new(t).size(12.0).color(p.fraco));
+                ui.label(RichText::new(t).size(13.0).color(p.fraco));
             });
         egui::CentralPanel::default()
             .frame(
