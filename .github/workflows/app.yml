@@ -1,0 +1,62 @@
+# Fase 1: checa o workspace (nucleo, mateus, app) em Windows e entrega o .exe do --checar.
+name: App
+
+on:
+  push:
+    branches: [main]
+    paths: ["crates/**", "instalador/**", "Cargo.toml", "Cargo.lock", ".github/workflows/app.yml"]
+  pull_request:
+    paths: ["crates/**", "instalador/**", "Cargo.toml", "Cargo.lock", ".github/workflows/app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust estável com clippy e rustfmt
+        run: |
+          rustup toolchain install stable --profile minimal -c clippy,rustfmt
+          rustup default stable
+          rustc --version
+
+      - name: Cache do Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: app-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p app
+
+      - name: Instalador (Inno Setup)
+        run: |
+          choco install innosetup -y --no-progress
+          ./target/release/monitor-precos.exe --gravar-icone target/monitor-precos.ico
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" //DVersao=0.0.0-teste instalador/monitor-precos.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monitor-precos
+          path: |
+            target/release/monitor-precos.exe
+            instalador/saida/*.exe
