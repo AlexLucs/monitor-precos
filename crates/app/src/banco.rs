@@ -50,7 +50,13 @@ pub(crate) fn checar_no_banco(op: &Opcoes, inicio: Instant) -> Result<Relatorio,
         })?;
     }
     let lojas = banco.lojas()?;
-    let produtos = banco.produtos()?;
+    let mut produtos = banco.produtos()?;
+    if let Some(so) = &op.so {
+        produtos.retain(|p| so.contains(&p.barcode));
+    }
+    if produtos.is_empty() && op.so.is_some() {
+        return Err("nenhum produto para checar".into());
+    }
     if produtos.is_empty() {
         return Err(format!(
             "banco sem produtos ({}): rode antes monitor-precos --importar <pasta do script Python>",
@@ -103,7 +109,7 @@ pub(crate) fn checar_no_banco(op: &Opcoes, inicio: Instant) -> Result<Relatorio,
     if op.arquivo.is_none() {
         banco.salvar_ext(&r.ext)?;
     }
-    let nova = nova_checagem(&r, comeco, agora());
+    let nova = nova_checagem(&r, comeco, agora(), op.agenda);
     r.gravado = Some(banco.gravar_checagem(&nova)?);
     for p in &r.produtos {
         if let Some(f) = &p.resumo.foto {
@@ -206,11 +212,15 @@ fn resultado(p: &ResultadoProduto) -> ResultadoGravar {
     }
 }
 
-fn nova_checagem(r: &Relatorio, inicio: String, fim: String) -> NovaChecagem {
+fn nova_checagem(r: &Relatorio, inicio: String, fim: String, agenda: bool) -> NovaChecagem {
     NovaChecagem {
         inicio,
         fim,
-        origem: Origem::Manual,
+        origem: if agenda {
+            Origem::Agenda
+        } else {
+            Origem::Manual
+        },
         modo: r.etapas.modos.join("+"),
         pedidos: r.etapas.pedidos as u32,
         repetidos: r.etapas.repetidas as u32,

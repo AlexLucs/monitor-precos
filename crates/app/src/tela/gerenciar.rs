@@ -23,6 +23,10 @@ pub const META_TEMA: &str = "tema";
 pub const META_CEP: &str = "cep";
 pub const META_INTERVALO: &str = "intervalo_geral_min";
 pub const META_AVISO: &str = "intervalo_avisos_min";
+pub const META_FECHAR: &str = "fechar_para_bandeja";
+pub const META_AVISOS_LIGADOS: &str = crate::agenda::META_AVISOS_LIGADOS;
+/// Marca que o "iniciar com o Windows" padrao (ligado) ja foi aplicado uma vez.
+const META_INICIO: &str = "inicio_configurado";
 
 /// Grupos da API oferecidos na aba Lojas (GRUPOS_LOJAS do Python).
 const GRUPOS_LOJAS: [&str; 2] = ["Mercado", "Food Service"];
@@ -34,6 +38,9 @@ pub struct Ajustes {
     pub cep: Option<String>,
     pub intervalo: i64,
     pub aviso: i64,
+    pub fechar: bool,
+    pub avisos_ligados: bool,
+    pub inicio_configurado: bool,
 }
 
 pub struct Dados {
@@ -100,6 +107,9 @@ pub struct Gerenciar {
     intervalo: String,
     aviso: String,
     erro_ajustes: Option<String>,
+    pub fechar_bandeja: bool,
+    avisos_ligados: bool,
+    inicia_windows: bool,
     // operacoes
     gravando: bool,
     msg: Option<Result<String, String>>,
@@ -126,6 +136,9 @@ fn ler_dados(banco: &Path) -> Result<Dados, String> {
             cep: b.meta(META_CEP)?,
             intervalo: num(META_INTERVALO, INTERVALO_PADRAO)?,
             aviso: num(META_AVISO, AVISO_PADRAO)?,
+            fechar: b.meta(META_FECHAR)?.as_deref() != Some("0"),
+            avisos_ligados: b.meta(META_AVISOS_LIGADOS)?.as_deref() != Some("0"),
+            inicio_configurado: b.meta(META_INICIO)?.is_some(),
         },
     })
 }
@@ -257,6 +270,22 @@ impl App {
                     g.intervalo = texto_intervalo(d.ajustes.intervalo);
                     g.aviso = texto_intervalo(d.ajustes.aviso);
                 }
+                g.fechar_bandeja = d.ajustes.fechar;
+                g.avisos_ligados = d.ajustes.avisos_ligados;
+                if !g.carregado {
+                    // padrao: iniciar com o Windows ligado, aplicado so na primeira vez
+                    if !d.ajustes.inicio_configurado && cfg!(windows) {
+                        let _ = crate::sistema::definir_inicio(true);
+                        let (banco, _) = (self.banco.clone(), ());
+                        std::thread::spawn(move || {
+                            if let Ok(b) = Banco::abrir(&banco) {
+                                let _ = b.gravar_meta(META_INICIO, "1");
+                            }
+                        });
+                    }
+                    self.ger.inicia_windows = crate::sistema::inicia_com_windows();
+                }
+                let g = &mut self.ger;
                 g.carregado = true;
                 if !g.tema_lido {
                     g.tema_lido = true;
@@ -298,6 +327,7 @@ impl App {
                 }
                 self.carregar(ctx);
                 self.carregar_ger(ctx);
+                self.acordar_agenda();
             }
         }
     }
@@ -1118,12 +1148,67 @@ impl App {
                         .color(p.fraco),
                 );
                 ui.end_row();
+                ui.label("Avisos do Windows");
+                if ui
+                    .checkbox(&mut self.ger.avisos_ligados, "ligados")
+                    .changed()
+                {
+                    let v = if self.ger.avisos_ligados { "1" } else { "0" };
+                    self.executar(ctx, move |b| {
+                        b.gravar_meta(META_AVISOS_LIGADOS, v).map(|_| String::new())
+                    });
+                }
+                ui.label("");
+                ui.end_row();
+                ui.label("Ao fechar a janela");
+                if ui
+                    .checkbox(&mut self.ger.fechar_bandeja, "continuar na bandeja")
+                    .changed()
+                {
+                    let v = if self.ger.fechar_bandeja { "1" } else { "0" };
+                    self.executar(ctx, move |b| {
+                        b.gravar_meta(META_FECHAR, v).map(|_| String::new())
+                    });
+                }
+                ui.label(
+                    RichText::new("para sair de vez, use \"Sair\" no menu do ícone da bandeja")
+                        .color(p.fraco),
+                );
+                ui.end_row();
+                ui.label("Iniciar com o Windows");
+                if ui
+                    .add_enabled(
+                        cfg!(windows),
+                        egui::Checkbox::new(
+                            &mut self.ger.inicia_windows,
+                            "abrir na bandeja ao ligar o PC",
+                        ),
+                    )
+                    .changed()
+                {
+                    if let Err(e) = crate::sistema::definir_inicio(self.ger.inicia_windows) {
+                        self.ger.erro_ajustes = Some(e);
+                    }
+                    self.ger.inicia_windows = crate::sistema::inicia_com_windows();
+                }
+                ui.label("");
+                ui.end_row();
             });
         ui.add_space(6.0);
         ui.label(
-            RichText::new("A checagem automática e os avisos do Windows chegam na próxima fase; aqui eles já ficam guardados.")
-                .size(12.0)
-                .color(p.fraco),
+            RichText::new(match self.proxima {
+                Some(t) => format!(
+                    "Próxima checagem automática: {}",
+                    super::texto_dica(Some(t), 0)
+                        .lines()
+                        .nth(1)
+                        .unwrap_or("")
+                        .trim_start_matches("próxima checagem ")
+                ),
+                None => "A checagem automática começa quando houver produtos ativos.".into(),
+            })
+            .size(12.0)
+            .color(p.fraco),
         );
         if let Some(e) = &self.ger.erro_ajustes {
             ui.label(RichText::new(e).color(VERMELHO));

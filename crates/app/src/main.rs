@@ -7,7 +7,7 @@ use app::banco::{importar_pasta, resumo};
 use app::checar::{Opcoes, checar, em_json, em_texto};
 
 const AJUDA: &str = "Uso:
-  monitor-precos [--banco <arquivo.db>]            abre a janela
+  monitor-precos [--banco <arquivo.db>] [--bandeja] abre a janela (--bandeja: só o ícone)
   monitor-precos --importar <pasta do script Python> [--banco <arquivo.db>]
   monitor-precos --checar [--banco <arquivo.db>] [--local <CEP>] [--arquivo <respostas.json>] [--json]
   monitor-precos --resumo [--banco <arquivo.db>]
@@ -28,7 +28,7 @@ enum Comando {
     Checar(Opcoes),
     Importar(PathBuf, Option<PathBuf>),
     Resumo(Option<PathBuf>),
-    Janela(Option<PathBuf>),
+    Janela(Option<PathBuf>, bool),
 }
 
 /// Valor da opcao em args[*i]; avanca i.
@@ -46,6 +46,7 @@ fn ler_args(args: &[String]) -> Result<Comando, String> {
     let mut checar = false;
     let mut importar = None;
     let mut resumo = false;
+    let mut bandeja = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -58,6 +59,7 @@ fn ler_args(args: &[String]) -> Result<Comando, String> {
             "--estado" => op.estado = Some(caminho(args, &mut i)?),
             "--local" => op.local = Some(caminho(args, &mut i)?),
             "--arquivo" => op.arquivo = Some(caminho(args, &mut i)?),
+            "--bandeja" => bandeja = true,
             "-h" | "--help" | "/?" => return Err(String::new()),
             outro => return Err(format!("opção desconhecida: {outro}")),
         }
@@ -77,10 +79,12 @@ fn ler_args(args: &[String]) -> Result<Comando, String> {
         (false, None, true) => Ok(Comando::Resumo(op.banco)),
         (false, None, false)
             if args.iter().all(|a| {
-                a == "--banco" || Some(a.as_str()) == op.banco.as_ref().and_then(|b| b.to_str())
+                a == "--banco"
+                    || a == "--bandeja"
+                    || Some(a.as_str()) == op.banco.as_ref().and_then(|b| b.to_str())
             }) =>
         {
-            Ok(Comando::Janela(op.banco))
+            Ok(Comando::Janela(op.banco, bandeja))
         }
         (false, None, false) => Err(String::new()),
         _ => Err("escolha um só: --checar, --importar ou --resumo".into()),
@@ -100,9 +104,13 @@ fn main() -> ExitCode {
         }
     };
     let saida = match cmd {
-        Comando::Janela(banco) => {
+        Comando::Janela(banco, bandeja) => {
+            // ja aberto: a outra instancia aparece e esta sai
+            let Some(unica) = app::sistema::instancia_unica() else {
+                return ExitCode::SUCCESS;
+            };
             let banco = banco.unwrap_or_else(app::banco::caminho_padrao);
-            return match app::tela::abrir(banco) {
+            return match app::tela::abrir(banco, bandeja, unica) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("erro na janela: {e}");
@@ -166,10 +174,14 @@ mod testes {
             Comando::Importar(PathBuf::from("py"), Some(PathBuf::from("b.db")))
         );
         assert_eq!(ler_args(&a(&["--resumo"])).unwrap(), Comando::Resumo(None));
-        assert_eq!(ler_args(&a(&[])).unwrap(), Comando::Janela(None));
+        assert_eq!(ler_args(&a(&[])).unwrap(), Comando::Janela(None, false));
+        assert_eq!(
+            ler_args(&a(&["--bandeja"])).unwrap(),
+            Comando::Janela(None, true)
+        );
         assert_eq!(
             ler_args(&a(&["--banco", "b.db"])).unwrap(),
-            Comando::Janela(Some(PathBuf::from("b.db")))
+            Comando::Janela(Some(PathBuf::from("b.db")), false)
         );
         assert!(ler_args(&a(&["--json"])).is_err());
         assert!(ler_args(&a(&["--config", "c"])).is_err());
