@@ -109,7 +109,11 @@ pub struct Gerenciar {
     aviso: Tempo,
     erro_ajustes: Option<String>,
     pub fechar_bandeja: bool,
-    copiar_de: String,
+    /// Ajustes de tempo: ultimo valor salvo, ultimo visto e quando mudou.
+    salvo: (i64, i64),
+    visto: (i64, i64),
+    mudou_em: f64,
+    msg_em: Option<f64>,
     avisos_ligados: bool,
     inicia_windows: bool,
     // operacoes
@@ -251,7 +255,8 @@ impl App {
     pub(super) fn gravar_tema(&mut self, ctx: &egui::Context, t: Tema) {
         let v = t.texto().to_string();
         self.executar(ctx, move |b| {
-            b.gravar_meta(META_TEMA, &v).map(|_| String::new())
+            b.gravar_meta(META_TEMA, &v)
+                .map(|_| "ajustes salvos".to_string())
         });
     }
 
@@ -271,6 +276,8 @@ impl App {
                     g.cep = d.ajustes.cep.unwrap_or_default();
                     g.intervalo = Tempo::de_min(d.ajustes.intervalo);
                     g.aviso = Tempo::de_min(d.ajustes.aviso);
+                    g.salvo = (d.ajustes.intervalo, d.ajustes.aviso);
+                    g.visto = g.salvo;
                 }
                 g.fechar_bandeja = d.ajustes.fechar;
                 g.avisos_ligados = d.ajustes.avisos_ligados;
@@ -325,7 +332,10 @@ impl App {
                 g.gravando = false;
                 match r {
                     Ok(t) if t.is_empty() => {}
-                    r => g.msg = Some(r),
+                    r => {
+                        g.msg = Some(r);
+                        g.msg_em = None;
+                    }
                 }
                 self.carregar(ctx);
                 self.carregar_ger(ctx);
@@ -335,6 +345,21 @@ impl App {
     }
 
     fn mensagem(&mut self, ui: &mut egui::Ui) {
+        // aviso de sucesso some sozinho depois de 3 s; erro fica ate fechar
+        let t = ui.input(|i| i.time);
+        match (&self.ger.msg, self.ger.msg_em) {
+            (Some(Ok(_)), None) => self.ger.msg_em = Some(t),
+            (Some(Ok(_)), Some(desde)) if t - desde > 3.0 => {
+                self.ger.msg = None;
+                self.ger.msg_em = None;
+            }
+            (None, Some(_)) | (Some(Err(_)), Some(_)) => self.ger.msg_em = None,
+            _ => {}
+        }
+        if matches!(self.ger.msg, Some(Ok(_))) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
+        }
         if let Some(m) = &self.ger.msg {
             let (t, c) = match m {
                 Ok(t) => (t.as_str(), VERDE),
@@ -490,7 +515,7 @@ impl App {
                                             .color(p.fraco),
                                         );
                                         ui.label(
-                                            RichText::new(&c.barcode).size(11.0).color(p.fraco),
+                                            RichText::new(&c.barcode).size(12.0).color(p.fraco),
                                         );
                                         if ja.contains(&c.barcode.as_str()) {
                                             ui.label(RichText::new("já na lista").color(p.fraco));
@@ -717,7 +742,7 @@ impl App {
             );
             ui.label(
                 RichText::new(format!("código de barras {}", e.barcode))
-                    .size(11.0)
+                    .size(12.0)
                     .color(p.fraco),
             );
             ui.add_space(8.0);
@@ -1163,7 +1188,8 @@ impl App {
                 {
                     let v = if self.ger.avisos_ligados { "1" } else { "0" };
                     self.executar(ctx, move |b| {
-                        b.gravar_meta(META_AVISOS_LIGADOS, v).map(|_| String::new())
+                        b.gravar_meta(META_AVISOS_LIGADOS, v)
+                            .map(|_| "ajustes salvos".to_string())
                     });
                 }
                 ui.label("");
@@ -1175,7 +1201,8 @@ impl App {
                 {
                     let v = if self.ger.fechar_bandeja { "1" } else { "0" };
                     self.executar(ctx, move |b| {
-                        b.gravar_meta(META_FECHAR, v).map(|_| String::new())
+                        b.gravar_meta(META_FECHAR, v)
+                            .map(|_| "ajustes salvos".to_string())
                     });
                 }
                 ui.label(
@@ -1215,44 +1242,50 @@ impl App {
                 ),
                 None => "A checagem automática começa quando houver produtos ativos.".into(),
             })
-            .size(12.0)
+            .size(13.0)
             .color(p.fraco),
         );
         if let Some(e) = &self.ger.erro_ajustes {
             ui.label(RichText::new(e).color(VERMELHO));
         }
-        ui.add_space(8.0);
-        if ui
-            .add_enabled(
-                !self.ger.gravando,
-                egui::Button::new(RichText::new("Salvar ajustes").color(Color32::WHITE)).fill(AZUL),
-            )
-            .clicked()
-        {
-            let av = self.ger.aviso.minutos();
-            match (
-                validar_intervalo(self.ger.intervalo.minutos()),
-                if (0..=1440).contains(&av) {
-                    Ok(av)
-                } else {
-                    Err("o tempo entre avisos vai de 0 a 1 dia".to_string())
-                },
-            ) {
-                (Ok(iv), Ok(av)) => {
-                    self.ger.erro_ajustes = None;
-                    self.executar(ctx, move |b| {
-                        b.gravar_meta(META_INTERVALO, &iv.to_string())?;
-                        b.gravar_meta(META_AVISO, &av.to_string())?;
-                        Ok("ajustes salvos".into())
-                    });
+        // salva sozinho: 0,7 s depois da ultima mudanca, com o mouse solto
+        let atual = (self.ger.intervalo.minutos(), self.ger.aviso.minutos());
+        let agora = ctx.input(|i| i.time);
+        if self.ger.carregado && atual != self.ger.visto {
+            self.ger.visto = atual;
+            self.ger.mudou_em = agora;
+        }
+        if self.ger.carregado && atual != self.ger.salvo {
+            let solto = !ctx.input(|i| i.pointer.any_down());
+            if solto && agora - self.ger.mudou_em > 0.7 && !self.ger.gravando {
+                let (iv, av) = atual;
+                let ok = validar_intervalo(iv).and_then(|iv| {
+                    if (0..=1440).contains(&av) {
+                        Ok((iv, av))
+                    } else {
+                        Err("o tempo entre avisos vai de 0 a 1 dia".to_string())
+                    }
+                });
+                self.ger.salvo = atual;
+                match ok {
+                    Ok((iv, av)) => {
+                        self.ger.erro_ajustes = None;
+                        self.executar(ctx, move |b| {
+                            b.gravar_meta(META_INTERVALO, &iv.to_string())?;
+                            b.gravar_meta(META_AVISO, &av.to_string())?;
+                            Ok("ajustes salvos".into())
+                        });
+                    }
+                    Err(e) => self.ger.erro_ajustes = Some(e),
                 }
-                (Err(e), _) | (_, Err(e)) => self.ger.erro_ajustes = Some(e),
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(300));
             }
         }
-        self.sobre(ui, ctx, p);
+        self.sobre(ui, p);
     }
 
-    fn sobre(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
+    fn sobre(&mut self, ui: &mut egui::Ui, p: &Paleta) {
         ui.add_space(24.0);
         ui.separator();
         ui.label(RichText::new("Sobre").font(negrito(16.0)).color(p.texto));
@@ -1285,37 +1318,7 @@ impl App {
                     }
                 });
                 ui.end_row();
-                ui.label("Trazer banco");
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.ger.copiar_de)
-                            .hint_text(r"pasta antiga, ex.: C:\teste-mp\dados")
-                            .desired_width(280.0),
-                    );
-                    let pode = !self.ger.copiar_de.trim().is_empty() && !self.ger.gravando;
-                    if ui.add_enabled(pode, egui::Button::new("Copiar")).clicked() {
-                        let origem = std::path::PathBuf::from(self.ger.copiar_de.trim());
-                        let destino = self.banco.clone();
-                        // sem abrir o banco antes: no Windows arquivo aberto nao pode ser trocado
-                        self.ger.gravando = true;
-                        let (tx, ctx) = (self.tx.clone(), ctx.clone());
-                        std::thread::spawn(move || {
-                            let r = crate::banco::copiar_banco(&origem, &destino);
-                            let _ = tx.send(Msg::Ger(MsgG::Feito(r)));
-                            ctx.request_repaint();
-                        });
-                    }
-                });
-                ui.end_row();
             });
-        ui.label(
-            RichText::new(
-                "Para usar os dados de outra pasta, feche o app que estiver usando ela e copie. \
-                 Só funciona enquanto este banco ainda não tem produtos.",
-            )
-            .size(12.0)
-            .color(p.fraco),
-        );
     }
 }
 
