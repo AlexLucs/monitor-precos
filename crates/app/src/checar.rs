@@ -30,6 +30,10 @@ pub struct Opcoes {
     pub local: Option<PathBuf>,
     pub arquivo: Option<PathBuf>,
     pub json: bool,
+    /// So estes codigos de barras (agenda); None = todos os ativos.
+    pub so: Option<Vec<String>>,
+    /// Checagem feita pela agenda (grava origem "agenda").
+    pub agenda: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -559,6 +563,7 @@ mod testes {
             local: None,
             arquivo: Some(arquivo),
             json: false,
+            ..Opcoes::default()
         }
     }
 
