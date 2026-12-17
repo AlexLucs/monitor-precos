@@ -16,7 +16,8 @@ use std::time::Duration;
 use dados::{Banco, Cartao, PontoSerie};
 use eframe::egui::{self, Color32, CornerRadius, RichText};
 
-use crate::checar::{Opcoes, checar};
+use crate::agenda::{Agenda, Evento, Pedido};
+use crate::sistema::{self, ItemBandeja};
 use modelo::{Ordem, filtrar, ordenar, unidade};
 use tema::{AZUL, AZUL_ESCURO, Tema, negrito};
 
@@ -39,9 +40,10 @@ struct Info {
 enum Msg {
     Vitrine(Result<(Vec<Cartao>, Info), String>),
     Series(u64, Result<HashMap<String, Vec<PontoSerie>>, String>),
-    Checagem(Result<String, String>),
     Foto(String, String),
     Ger(gerenciar::MsgG),
+    Agenda(crate::agenda::Evento),
+    AbrirAvisos,
 }
 
 pub struct App {
@@ -68,17 +70,67 @@ pub struct App {
     chave_series: (Vec<String>, i64),
     comparar: Vec<String>,
     ger: gerenciar::Gerenciar,
+    agenda: crate::agenda::Agenda,
+    janela: sistema::Janela,
+    bandeja: Option<sistema::Bandeja>,
+    proxima: Option<i64>,
 }
 
 /// Inicio do periodo da vitrine (minigraficos de 30 dias).
 const DIAS_VITRINE: i64 = 30;
 
 impl App {
-    pub fn novo(cc: &eframe::CreationContext<'_>, banco: PathBuf) -> App {
+    pub fn novo(
+        cc: &eframe::CreationContext<'_>,
+        banco: PathBuf,
+        unica: std::net::TcpListener,
+    ) -> App {
         tema::instalar(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         Tema::Claro.aplicar(&cc.egui_ctx);
         let (tx, rx) = channel();
+        let janela = sistema::janela(cc);
+        let ctx = cc.egui_ctx.clone();
+        sistema::ouvir_instancias(unica, move || {
+            sistema::mostrar(janela);
+            ctx.request_repaint();
+        });
+        let (tx_a, ctx_a) = (tx.clone(), cc.egui_ctx.clone());
+        let (tx_n, ctx_n) = (tx.clone(), cc.egui_ctx.clone());
+        let agenda = Agenda::iniciar(
+            banco.clone(),
+            move |e| {
+                let _ = tx_a.send(Msg::Agenda(e));
+                ctx_a.request_repaint();
+            },
+            move |t, c| {
+                let (tx, ctx) = (tx_n.clone(), ctx_n.clone());
+                sistema::notificar(t, c, move || {
+                    let _ = tx.send(Msg::AbrirAvisos);
+                    sistema::mostrar(janela);
+                    ctx.request_repaint();
+                });
+            },
+        );
+        let pedidos = std::sync::Mutex::new(agenda.tx.clone());
+        let ctx_b = cc.egui_ctx.clone();
+        let bandeja = sistema::Bandeja::criar(move |item| {
+            let enviar = |p: Pedido| {
+                if let Ok(t) = pedidos.lock() {
+                    let _ = t.send(p);
+                }
+            };
+            match item {
+                ItemBandeja::Abrir => sistema::mostrar(janela),
+                ItemBandeja::Checar => enviar(Pedido::ChecarTudo),
+                ItemBandeja::Pausar => enviar(Pedido::PausarAvisos(
+                    chrono::Local::now().timestamp() + 3600,
+                )),
+                ItemBandeja::Sair => std::process::exit(0),
+            }
+            ctx_b.request_repaint();
+        })
+        .ok();
         let mut app = App {
             banco,
             tx,
@@ -103,6 +155,10 @@ impl App {
             chave_series: (Vec::new(), 0),
             comparar: Vec::new(),
             ger: gerenciar::Gerenciar::default(),
+            agenda,
+            janela,
+            bandeja,
+            proxima: None,
         };
         app.carregar(&cc.egui_ctx);
         app.carregar_ger(&cc.egui_ctx);
@@ -148,28 +204,15 @@ impl App {
         });
     }
 
-    fn checar_agora(&mut self, ctx: &egui::Context) {
+    fn checar_agora(&mut self, _ctx: &egui::Context) {
         self.checando = true;
         self.status = "checando os preços…".into();
-        let (tx, banco, ctx) = (self.tx.clone(), self.banco.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let r = checar(&Opcoes {
-                banco: Some(banco),
-                ..Opcoes::default()
-            })
-            .map(|r| {
-                let avisos: usize = r.produtos.iter().map(|p| p.decisao.avisos.len()).sum();
-                format!(
-                    "checagem concluída: {} produtos, {} {} em {:.1} s",
-                    r.produtos.len(),
-                    avisos,
-                    if avisos == 1 { "aviso" } else { "avisos" },
-                    r.tempo.as_secs_f64()
-                )
-            });
-            let _ = tx.send(Msg::Checagem(r));
-            ctx.request_repaint();
-        });
+        let _ = self.agenda.tx.send(Pedido::ChecarTudo);
+    }
+
+    /// Avisa a agenda que produtos, lojas ou ajustes mudaram.
+    fn acordar_agenda(&self) {
+        let _ = self.agenda.tx.send(Pedido::Acordar);
     }
 
     /// Baixa (ou le do cache) as fotos que faltam, uma por vez, numa thread.
@@ -233,14 +276,28 @@ impl App {
                     Err(e) => self.erro = Some(e),
                 },
                 Msg::Series(..) => {}
-                Msg::Checagem(r) => {
-                    self.checando = false;
+                Msg::Agenda(Evento::Checando(b)) => {
+                    self.checando = b;
+                    if b {
+                        self.status = "checando os preços…".into();
+                    }
+                }
+                Msg::Agenda(Evento::Checagem(r)) => {
                     match r {
                         Ok(t) => self.status = t,
                         Err(e) => self.status = format!("erro na checagem: {e}"),
                     }
                     self.carregar(ctx);
+                    self.carregar_ger(ctx);
                 }
+                Msg::Agenda(Evento::Situacao { proxima, nao_lidos }) => {
+                    self.proxima = proxima;
+                    self.ger.nao_lidos = nao_lidos;
+                    if let Some(b) = &self.bandeja {
+                        b.dica(&texto_dica(proxima, nao_lidos));
+                    }
+                }
+                Msg::AbrirAvisos => self.aba = Aba::Avisos,
                 Msg::Foto(bc, uri) => {
                     self.fotos.insert(bc, uri);
                 }
@@ -309,6 +366,10 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
+                    // sem "crescer" ao passar o mouse (o texto parecia andar para a esquerda)
+                    let w = &mut ui.visuals_mut().widgets;
+                    w.hovered.expansion = 0.0;
+                    w.active.expansion = 0.0;
                     let avisos = if self.ger.nao_lidos > 0 {
                         format!("Avisos ({})", self.ger.nao_lidos)
                     } else {
@@ -534,6 +595,13 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
+        if self.bandeja.is_some()
+            && self.ger.fechar_bandeja
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            sistema::esconder(self.janela);
+        }
         self.receber(ctx);
         self.topo(ui, ctx);
         let p = tema::paleta(ctx);
@@ -549,7 +617,7 @@ impl eframe::App for App {
                     (None, true) => "carregando…".into(),
                     _ => self.status.clone(),
                 };
-                ui.label(RichText::new(t).size(12.0).color(p.fraco));
+                ui.label(RichText::new(t).size(13.0).color(p.fraco));
             });
         egui::CentralPanel::default()
             .frame(
@@ -626,9 +694,29 @@ fn exportar_csv(banco: &Path, c: &Cartao, serie: &[PontoSerie]) -> Result<PathBu
     Ok(arq)
 }
 
-pub fn abrir(banco: PathBuf) -> eframe::Result {
+/// Dica do icone da bandeja.
+pub fn texto_dica(proxima: Option<i64>, nao_lidos: i64) -> String {
+    let mut t = String::from("Monitor de Preços");
+    if let Some(p) = proxima.and_then(|p| chrono::DateTime::from_timestamp(p, 0)) {
+        let p = p.with_timezone(&chrono::Local);
+        t.push_str(&format!("\npróxima checagem {}", p.format("%d/%m %H:%M")));
+    }
+    if nao_lidos > 0 {
+        t.push_str(&format!("\n{nao_lidos} avisos não lidos"));
+    }
+    t
+}
+
+pub fn abrir(banco: PathBuf, bandeja: bool, unica: std::net::TcpListener) -> eframe::Result {
+    let (rgba, n) = sistema::icone_rgba();
     let opcoes = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_visible(!bandeja)
+            .with_icon(egui::IconData {
+                rgba,
+                width: n,
+                height: n,
+            })
             .with_title("Monitor de Preços")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([520.0, 400.0]),
@@ -637,7 +725,7 @@ pub fn abrir(banco: PathBuf) -> eframe::Result {
     eframe::run_native(
         "Monitor de Preços",
         opcoes,
-        Box::new(move |cc| Ok(Box::new(App::novo(cc, banco)))),
+        Box::new(move |cc| Ok(Box::new(App::novo(cc, banco, unica)))),
     )
 }
 

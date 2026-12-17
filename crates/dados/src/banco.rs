@@ -963,6 +963,59 @@ impl Banco {
         .map_err(erro)
     }
 
+    /// Fim da ultima checagem de cada produto (RFC 3339).
+    pub fn ultimas_checagens(&self) -> Res<HashMap<String, String>> {
+        let mut s = self
+            .con
+            .prepare(
+                "SELECT r.barcode, max(c.fim) FROM resultados r
+                 JOIN checagens c ON c.id = r.checagem
+                 WHERE r.motivo != 'sem_dados' GROUP BY r.barcode",
+            )
+            .map_err(erro)?;
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(erro)?
+            .collect::<Result<_, _>>()
+            .map_err(erro)
+    }
+
+    /// Avisos ainda nao mostrados no Windows (nem lidos), mais antigos primeiro.
+    pub fn avisos_pendentes(&self) -> Res<Vec<AvisoDb>> {
+        let mut v = self.avisos(true, 1000)?;
+        let ids: Vec<i64> = {
+            let mut s = self
+                .con
+                .prepare("SELECT id FROM avisos WHERE notificado = 0")
+                .map_err(erro)?;
+            s.query_map([], |r| r.get(0))
+                .map_err(erro)?
+                .collect::<Result<_, _>>()
+                .map_err(erro)?
+        };
+        v.retain(|a| ids.contains(&a.id));
+        v.reverse();
+        Ok(v)
+    }
+
+    /// Marca avisos como mostrados no Windows; None = todos.
+    pub fn marcar_notificados(&self, ids: Option<&[i64]>) -> Res<()> {
+        match ids {
+            None => {
+                self.con
+                    .execute("UPDATE avisos SET notificado = 1 WHERE notificado = 0", [])
+                    .map_err(erro)?;
+            }
+            Some(ids) => {
+                for id in ids {
+                    self.con
+                        .execute("UPDATE avisos SET notificado = 1 WHERE id = ?1", [id])
+                        .map_err(erro)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn escrita(&mut self) -> Res<Transaction<'_>> {
         self.con
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1497,6 +1550,33 @@ mod testes {
         assert!(!x.disponivel);
         let a = l.iter().find(|l| l.loja.market_id == "a").expect("a");
         assert_eq!((a.disponivel, a.distancia), (true, Some(1.5)));
+    }
+
+    #[test]
+    fn pendentes_e_ultimas_checagens() {
+        let mut b = Banco::em_memoria().expect("banco");
+        b.salvar_produtos(&[produto("1", "Coca")]).expect("p");
+        let aviso = AvisoGravar {
+            tipo: "preco".into(),
+            anterior: None,
+            novo: Some(90),
+            texto: "x".into(),
+        };
+        b.gravar_checagem(&checagem(vec![ResultadoGravar {
+            barcode: "1".into(),
+            motivo: "novo".into(),
+            avisos: vec![aviso.clone(), aviso],
+            ..ResultadoGravar::default()
+        }]))
+        .expect("grava");
+        assert!(b.ultimas_checagens().expect("u").contains_key("1"));
+        let p = b.avisos_pendentes().expect("p");
+        assert_eq!(p.len(), 2);
+        assert!(p[0].id < p[1].id, "mais antigo primeiro");
+        b.marcar_notificados(Some(&[p[0].id])).expect("n");
+        assert_eq!(b.avisos_pendentes().expect("p").len(), 1);
+        b.marcar_notificados(None).expect("todos");
+        assert!(b.avisos_pendentes().expect("p").is_empty());
     }
 
     #[test]

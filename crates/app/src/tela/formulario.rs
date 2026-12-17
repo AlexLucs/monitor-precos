@@ -127,6 +127,73 @@ pub fn ler_intervalo(t: &str) -> Result<i64, String> {
     Ok(min)
 }
 
+/// Unidade escolhida no campo de tempo (numero + unidade, sem formato para adivinhar).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnidadeTempo {
+    Min,
+    H,
+    D,
+}
+
+impl UnidadeTempo {
+    pub const TODAS: [UnidadeTempo; 3] = [UnidadeTempo::Min, UnidadeTempo::H, UnidadeTempo::D];
+    pub fn texto(self) -> &'static str {
+        match self {
+            UnidadeTempo::Min => "minutos",
+            UnidadeTempo::H => "horas",
+            UnidadeTempo::D => "dias",
+        }
+    }
+    pub fn fator(self) -> i64 {
+        match self {
+            UnidadeTempo::Min => 1,
+            UnidadeTempo::H => 60,
+            UnidadeTempo::D => 1440,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tempo {
+    pub valor: i64,
+    pub unidade: UnidadeTempo,
+}
+
+impl Default for Tempo {
+    fn default() -> Tempo {
+        Tempo::de_min(INTERVALO_PADRAO)
+    }
+}
+
+impl Tempo {
+    /// Na maior unidade que divide exato: 180 -> 3 horas, 2880 -> 2 dias, 90 -> 90 minutos.
+    pub fn de_min(m: i64) -> Tempo {
+        let unidade = if m > 0 && m % 1440 == 0 {
+            UnidadeTempo::D
+        } else if m > 0 && m % 60 == 0 {
+            UnidadeTempo::H
+        } else {
+            UnidadeTempo::Min
+        };
+        Tempo {
+            valor: m / unidade.fator(),
+            unidade,
+        }
+    }
+    pub fn minutos(self) -> i64 {
+        self.valor * self.unidade.fator()
+    }
+}
+
+/// Confere o intervalo (5 min a 30 dias).
+pub fn validar_intervalo(min: i64) -> Result<i64, String> {
+    if (INTERVALO_MIN..=INTERVALO_MAX).contains(&min) {
+        Ok(min)
+    } else {
+        Err("o intervalo vai de 5 minutos a 30 dias".into())
+    }
+}
+
 /// 90 -> "1 h 30 min", 1440 -> "1 d".
 pub fn texto_intervalo(min: i64) -> String {
     let (d, h, m) = (min / 1440, min % 1440 / 60, min % 60);
@@ -203,6 +270,29 @@ mod testes {
         assert_eq!(texto_intervalo(90), "1 h 30 min");
         assert_eq!(texto_intervalo(1440), "1 d");
         assert_eq!(texto_intervalo(5), "5 min");
+    }
+
+    #[test]
+    fn tempo_numero_e_unidade() {
+        assert_eq!(
+            Tempo::de_min(180),
+            Tempo {
+                valor: 3,
+                unidade: UnidadeTempo::H
+            }
+        );
+        assert_eq!(
+            Tempo::de_min(2880),
+            Tempo {
+                valor: 2,
+                unidade: UnidadeTempo::D
+            }
+        );
+        assert_eq!(Tempo::de_min(90).minutos(), 90);
+        assert_eq!(Tempo::de_min(90).unidade, UnidadeTempo::Min);
+        assert!(validar_intervalo(4).is_err());
+        assert!(validar_intervalo(31 * 1440).is_err());
+        assert_eq!(validar_intervalo(30 * 1440), Ok(43200));
     }
 
     #[test]
