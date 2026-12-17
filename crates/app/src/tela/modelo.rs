@@ -6,19 +6,17 @@ use nucleo::valores::{Unidade, normalizar, reais};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ordem {
     Desconto,
+    Queda,
     Nome,
-    Preco,
-    Variacao,
 }
 
 impl Ordem {
-    pub const TODAS: [Ordem; 4] = [Ordem::Desconto, Ordem::Nome, Ordem::Preco, Ordem::Variacao];
+    pub const TODAS: [Ordem; 3] = [Ordem::Desconto, Ordem::Queda, Ordem::Nome];
     pub fn texto(self) -> &'static str {
         match self {
             Ordem::Desconto => "maior desconto",
+            Ordem::Queda => "maior queda no período",
             Ordem::Nome => "nome",
-            Ordem::Preco => "menor preço",
-            Ordem::Variacao => "maior variação",
         }
     }
 }
@@ -105,19 +103,25 @@ pub fn filtrar<'a>(cartoes: &'a [Cartao], busca: &str) -> Vec<&'a Cartao> {
         .collect()
 }
 
+fn fracao_desconto(c: &Cartao) -> f64 {
+    match (c.de, c.menor) {
+        (Some(de), Some(m)) if de > m && de > 0 => (de - m) as f64 / de as f64,
+        _ => -1.0,
+    }
+}
+
 pub fn ordenar(cartoes: &mut [&Cartao], ordem: Ordem) {
     // sem preco (sem estoque) sempre no fim
     cartoes.sort_by(|a, b| {
         let fim = a.menor.is_none().cmp(&b.menor.is_none());
         let resto = match ordem {
-            Ordem::Desconto => desconto(b).unwrap_or(-1).cmp(&desconto(a).unwrap_or(-1)),
+            // fracao exata (o selo arredonda para baixo; 6,9% e 6,1% nao empatam)
+            Ordem::Desconto => fracao_desconto(b).total_cmp(&fracao_desconto(a)),
+            // a que mais caiu primeiro; sem historico vai depois das que subiram
+            Ordem::Queda => variacao(a)
+                .unwrap_or(f64::MAX)
+                .total_cmp(&variacao(b).unwrap_or(f64::MAX)),
             Ordem::Nome => normalizar(&a.nome).cmp(&normalizar(&b.nome)),
-            Ordem::Preco => a.menor.cmp(&b.menor),
-            Ordem::Variacao => {
-                let va = variacao(a).map(f64::abs).unwrap_or(-1.0);
-                let vb = variacao(b).map(f64::abs).unwrap_or(-1.0);
-                vb.total_cmp(&va)
-            }
         };
         fim.then(resto)
             .then_with(|| normalizar(&a.nome).cmp(&normalizar(&b.nome)))
@@ -294,10 +298,32 @@ pub(crate) mod testes {
         let mut v: Vec<&Cartao> = cs.iter().collect();
         ordenar(&mut v, Ordem::Desconto);
         assert_eq!(v.iter().map(|c| c.nome.as_str()).collect::<String>(), "BCA");
-        ordenar(&mut v, Ordem::Preco);
-        assert_eq!(v.iter().map(|c| c.nome.as_str()).collect::<String>(), "CBA");
         ordenar(&mut v, Ordem::Nome);
         assert_eq!(v.iter().map(|c| c.nome.as_str()).collect::<String>(), "BCA");
+    }
+
+    #[test]
+    fn desconto_exato_e_queda() {
+        // 6,9% e 6,1%: o selo mostra 6% nos dois, mas a ordem respeita a fracao
+        let cs = [
+            cartao("Pouco", Some(939), Some(1000)),
+            cartao("Muito", Some(931), Some(1000)),
+        ];
+        let mut v: Vec<&Cartao> = cs.iter().collect();
+        ordenar(&mut v, Ordem::Desconto);
+        assert_eq!(v[0].nome, "Muito");
+        let mut caiu = cartao("Caiu", Some(800), None);
+        caiu.serie = vec![ponto("2026-12-01T08:00", Some(1000))];
+        let mut subiu = cartao("Subiu", Some(1100), None);
+        subiu.serie = vec![ponto("2026-12-01T08:00", Some(1000))];
+        let novo = cartao("Novo", Some(500), None);
+        let cs = [subiu, novo, caiu];
+        let mut v: Vec<&Cartao> = cs.iter().collect();
+        ordenar(&mut v, Ordem::Queda);
+        assert_eq!(
+            v.iter().map(|c| c.nome.as_str()).collect::<Vec<_>>(),
+            ["Caiu", "Subiu", "Novo"]
+        );
     }
 
     #[test]
