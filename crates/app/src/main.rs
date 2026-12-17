@@ -93,6 +93,22 @@ fn ler_args(args: &[String]) -> Result<Comando, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // usado pelo workflow de versoes para o icone do instalador
+    if let [a, arq] = args.as_slice()
+        && a == "--gravar-icone"
+    {
+        return match std::fs::write(arq, app::icone::ico(&[16, 24, 32, 48, 64, 256])) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("erro: {e}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    if args.iter().any(|a| a == "--versao") {
+        println!("monitor-precos {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let cmd = match ler_args(&args) {
         Ok(c) => c,
         Err(e) => {
@@ -109,6 +125,7 @@ fn main() -> ExitCode {
             let Some(unica) = app::sistema::instancia_unica() else {
                 return ExitCode::SUCCESS;
             };
+            app::sistema::definir_identidade();
             let banco = banco.unwrap_or_else(app::banco::caminho_padrao);
             return match app::tela::abrir(banco, bandeja, unica) {
                 Ok(()) => ExitCode::SUCCESS,
