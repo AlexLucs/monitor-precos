@@ -1,0 +1,13 @@
+[package]
+name = "dados"
+description = "Banco SQLite do Monitor de Precos: lojas, produtos, checagens, avisos e importacao"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+nucleo = { path = "../nucleo" }
+serde_json.workspace = true
+# SQLite embutido (bundled): um arquivo, transacoes, sem DLL no Windows (MIT).
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
