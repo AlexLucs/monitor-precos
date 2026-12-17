@@ -1,6 +1,6 @@
 # Fase 2: banco de dados — desenho
 
-**Data:** 16/12/2026 · **Situação:** aguardando aprovação do Leon.
+**Data:** 16/12/2026 · **Situação:** aguardando aprovação do usuário.
 Tabelas e regras de importação detalhadas no `context.md` (§6).
 
 ## Por quê
@@ -12,7 +12,7 @@ telas (fases 3–4) nem agenda (fase 5).
 1. Crate `dados`: SQLite (`rusqlite` com SQLite embutido) em `dados\monitor-precos.db` ao lado
    do .exe; migrações numeradas; consultas tipadas.
 2. `--importar <pasta>`: lê cópias de `_config`, `_estado`, `_historico` e `_historico_arquivo`
-   do Python e grava tudo. **Decisão do Leon: importação única; depois o app assume.**
+   do Python e grava tudo. **Decisão do usuário: importação única; depois o app assume.**
    Mesmo assim, importar de novo não duplica (o banco recusa uma segunda importação
    e diz quando foi a primeira).
 3. `--checar` grava checagem, preços, estado e avisos numa só transação (tudo ou nada).

@@ -1,6 +1,6 @@
 # Fase 5: bandeja, agenda e avisos do Windows — desenho
 
-**Data:** 17/12/2026 · **Situação:** aguardando aprovação do Leon.
+**Data:** 17/12/2026 · **Situação:** aguardando aprovação do usuário.
 
 ## Por quê
 Até a fase 4 o app só checa quando alguém clica "Checar agora". A fase 5 faz ele trabalhar

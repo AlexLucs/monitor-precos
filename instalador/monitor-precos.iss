@@ -52,6 +52,8 @@ Name: "{autodesktop}\{#Nome}"; Filename: "{app}\{#Exe}"; AppUserModelID: "{#Aumi
 
 [Run]
 Filename: "{app}\{#Exe}"; Description: "Abrir o {#Nome}"; Flags: postinstall nowait skipifsilent
+; atualizacao automatica (instalador silencioso): abre o app de novo
+Filename: "{app}\{#Exe}"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{cmd}"; Parameters: "/C taskkill /IM {#Exe} /F"; Flags: runhidden; RunOnceId: "Fechar"
