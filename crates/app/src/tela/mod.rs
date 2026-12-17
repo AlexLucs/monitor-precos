@@ -378,10 +378,6 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    // sem "crescer" ao passar o mouse (o texto parecia andar para a esquerda)
-                    let w = &mut ui.visuals_mut().widgets;
-                    w.hovered.expansion = 0.0;
-                    w.active.expansion = 0.0;
                     let avisos = if self.ger.nao_lidos > 0 {
                         format!("Avisos ({})", self.ger.nao_lidos)
                     } else {
@@ -399,15 +395,29 @@ impl App {
                         let ativo = self.aba == aba;
                         let t = RichText::new(nome).size(14.0).color(Color32::WHITE);
                         let t = if ativo { t.font(negrito(14.0)) } else { t };
-                        let b = egui::Button::new(t)
-                            .fill(if ativo {
-                                Color32::from_black_alpha(40)
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .stroke(egui::Stroke::NONE)
-                            .min_size(egui::vec2(0.0, 42.0));
-                        if ui.add(b).clicked() {
+                        // desenho proprio: o botao do egui muda a margem ao passar o mouse
+                        let galeria = egui::WidgetText::from(t).into_galley(
+                            ui,
+                            Some(egui::TextWrapMode::Extend),
+                            f32::INFINITY,
+                            egui::TextStyle::Button,
+                        );
+                        let tam = egui::vec2(galeria.size().x + 24.0, 42.0);
+                        let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::click());
+                        let fundo = if ativo {
+                            Color32::from_black_alpha(40)
+                        } else if resp.hovered() {
+                            Color32::from_white_alpha(18)
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        ui.painter().rect_filled(rect, 4.0, fundo);
+                        let pos = rect.center() - galeria.size() / 2.0;
+                        ui.painter().galley(pos, galeria, Color32::WHITE);
+                        if resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
                             self.aba = aba;
                         }
                     }

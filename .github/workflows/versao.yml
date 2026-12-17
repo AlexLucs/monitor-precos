@@ -47,10 +47,21 @@ jobs:
           "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" //DVersao=$VERSAO instalador/monitor-precos.iss
           cp target/release/monitor-precos.exe "instalador/saida/monitor-precos-$VERSAO-portatil.exe"
 
+      - name: SHA-256
+        run: |
+          cd instalador/saida
+          sha256sum *.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$VERSAO" instalador/saida/*.exe \
+          SOMAS=$(sed 's/^/    /' instalador/saida/SHA256SUMS.txt)
+          gh release create "v$VERSAO" instalador/saida/*.exe instalador/saida/SHA256SUMS.txt \
             --target "$GITHUB_SHA" --title "Monitor de Preços $VERSAO" \
-            --notes "Instalador: MonitorPrecos-Setup-$VERSAO.exe (por usuário, sem administrador). Portátil: monitor-precos-$VERSAO-portatil.exe (crie uma pasta dados ao lado para guardar os dados ali)."
+            --notes "Instalador: MonitorPrecos-Setup-$VERSAO.exe (por usuário, sem administrador). Portátil: monitor-precos-$VERSAO-portatil.exe (crie uma pasta dados ao lado para guardar os dados ali).
+
+          SHA-256:
+
+          $SOMAS"
