@@ -11,6 +11,8 @@ const PORTA_UNICA: u16 = 47_613;
 #[cfg_attr(not(windows), allow(dead_code))]
 const NOME_RUN: &str = "MonitorPrecos";
 pub const ARG_BANDEJA: &str = "--bandeja";
+/// Identidade do app no Windows (a mesma gravada no atalho pelo instalador).
+pub const AUMID: &str = "AlexLucs.MonitorPrecos";
 
 /// Icone n x n (RGBA) para a janela e a bandeja.
 pub fn icone_rgba() -> (Vec<u8>, u32) {
@@ -96,7 +98,13 @@ mod win {
 
     pub fn notificar(titulo: &str, texto: &str, ao_clicar: impl Fn() + Send + 'static) {
         use tauri_winrt_notification::Toast;
-        let _ = Toast::new(Toast::POWERSHELL_APP_ID)
+        // instalado: identidade do atalho do Iniciar (nome e icone do app na notificacao)
+        let id = if crate::banco::instalado() {
+            super::AUMID
+        } else {
+            Toast::POWERSHELL_APP_ID
+        };
+        let _ = Toast::new(id)
             .title(titulo)
             .text1(texto)
             .on_activated(move |_| {
@@ -104,6 +112,21 @@ mod win {
                 Ok(())
             })
             .show();
+    }
+
+    /// Instalado: o processo usa a mesma identidade do atalho (agrupa na barra de tarefas).
+    pub fn definir_identidade() {
+        if crate::banco::instalado() {
+            let w: Vec<u16> = super::AUMID.encode_utf16().chain([0]).collect();
+            // SAFETY: texto terminado em zero, valido durante a chamada
+            unsafe {
+                windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(w.as_ptr());
+            }
+        }
+    }
+
+    pub fn abrir_pasta(p: &std::path::Path) {
+        let _ = std::process::Command::new("explorer").arg(p).spawn();
     }
 
     pub fn inicia_com_windows() -> bool {
@@ -146,12 +169,19 @@ mod win {
     pub fn inicia_com_windows() -> bool {
         false
     }
+    pub fn definir_identidade() {}
+    pub fn abrir_pasta(p: &std::path::Path) {
+        let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+    }
     pub fn definir_inicio(_: bool) -> Result<(), String> {
         Err("só no Windows".into())
     }
 }
 
-pub use win::{definir_inicio, esconder, inicia_com_windows, janela, mostrar, notificar};
+pub use win::{
+    abrir_pasta, definir_identidade, definir_inicio, esconder, inicia_com_windows, janela, mostrar,
+    notificar,
+};
 
 /// Itens do menu da bandeja.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

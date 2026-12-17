@@ -1,5 +1,8 @@
 //! monitor-precos: linha de comando (checar, importar, resumo).
 
+// Sem janela de terminal no Windows; a linha de comando se liga ao terminal de quem chamou.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -91,8 +94,45 @@ fn ler_args(args: &[String]) -> Result<Comando, String> {
     }
 }
 
+/// No Windows o .exe nao tem console proprio: com argumentos de linha de comando, usa o
+/// terminal (PowerShell) de onde foi chamado para mostrar a saida.
+#[cfg(windows)]
+fn ligar_terminal(args: &[String]) {
+    let so_janela = args
+        .iter()
+        .all(|a| a == "--bandeja" || a == "--banco" || !a.starts_with("--"));
+    if !so_janela {
+        // SAFETY: chamada simples da API do Windows, sem ponteiros
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(
+                windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn ligar_terminal(_: &[String]) {}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    ligar_terminal(&args);
+    // usado pelo workflow de versoes para o icone do instalador
+    if let [a, arq] = args.as_slice()
+        && a == "--gravar-icone"
+    {
+        return match std::fs::write(arq, app::icone::ico(&[16, 24, 32, 48, 64, 256])) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("erro: {e}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    if args.iter().any(|a| a == "--versao") {
+        println!("monitor-precos {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let cmd = match ler_args(&args) {
         Ok(c) => c,
         Err(e) => {
@@ -109,6 +149,7 @@ fn main() -> ExitCode {
             let Some(unica) = app::sistema::instancia_unica() else {
                 return ExitCode::SUCCESS;
             };
+            app::sistema::definir_identidade();
             let banco = banco.unwrap_or_else(app::banco::caminho_padrao);
             return match app::tela::abrir(banco, bandeja, unica) {
                 Ok(()) => ExitCode::SUCCESS,
