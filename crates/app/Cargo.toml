@@ -13,6 +13,10 @@ path = "src/main.rs"
 [lib]
 path = "src/lib.rs"
 
+[build-dependencies]
+# Grava o icone e o nome dentro do .exe no Windows (MIT); so roda no build.
+winresource = "=0.1.34"
+
 [dependencies]
 nucleo = { path = "../nucleo" }
 mateus = { path = "../mateus" }
