@@ -52,7 +52,7 @@ pub fn paleta(ctx: &egui::Context) -> Paleta {
             cartao: Color32::from_rgb(0x1D, 0x29, 0x3D),
             borda: Color32::from_rgb(0x33, 0x41, 0x55),
             texto: Color32::from_rgb(0xE5, 0xE7, 0xEB),
-            fraco: Color32::from_rgb(0x9C, 0xA3, 0xAF),
+            fraco: Color32::from_rgb(0xB8, 0xC0, 0xCC),
             foto: Color32::from_rgb(0x26, 0x33, 0x4A),
             preco: Color32::from_rgb(0x7A, 0x9C, 0xFF),
         }
@@ -62,7 +62,7 @@ pub fn paleta(ctx: &egui::Context) -> Paleta {
             cartao: Color32::WHITE,
             borda: Color32::from_rgb(0xE5, 0xE7, 0xEB),
             texto: Color32::from_rgb(0x1D, 0x29, 0x3D),
-            fraco: Color32::from_rgb(0x6A, 0x72, 0x82),
+            fraco: Color32::from_rgb(0x4B, 0x55, 0x63),
             // fotos tem fundo branco: a moldura branca evita a caixa cinza em volta
             foto: Color32::WHITE,
             preco: AZUL,
@@ -103,6 +103,14 @@ pub fn instalar(ctx: &egui::Context) {
         v.selection.bg_fill = AZUL;
         v.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
         v.hyperlink_color = AZUL;
+        // texto dos widgets com mais contraste que o padrao do egui
+        let texto = if tema == egui::Theme::Light {
+            Color32::from_rgb(0x1D, 0x29, 0x3D)
+        } else {
+            Color32::from_rgb(0xE5, 0xE7, 0xEB)
+        };
+        v.widgets.noninteractive.fg_stroke.color = texto;
+        v.widgets.inactive.fg_stroke.color = texto;
         v.panel_fill = if tema == egui::Theme::Light {
             Color32::from_rgb(0xF3, 0xF4, 0xF6)
         } else {
@@ -113,6 +121,16 @@ pub fn instalar(ctx: &egui::Context) {
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.button_padding = egui::vec2(12.0, 6.0);
+        // letras um pouco maiores que o padrao (12,5 -> 14,5)
+        use egui::{FontId, TextStyle};
+        s.text_styles = [
+            (TextStyle::Small, FontId::proportional(12.5)),
+            (TextStyle::Body, FontId::proportional(14.5)),
+            (TextStyle::Button, FontId::proportional(14.5)),
+            (TextStyle::Heading, FontId::proportional(20.0)),
+            (TextStyle::Monospace, FontId::monospace(13.5)),
+        ]
+        .into();
     });
 }
 

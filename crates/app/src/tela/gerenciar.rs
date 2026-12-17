@@ -12,8 +12,8 @@ use mateus::http::Cliente;
 use nucleo::valores::{normalizar, reais};
 
 use super::formulario::{
-    AVISO_PADRAO, INTERVALO_PADRAO, ler_intervalo, ler_medida, ler_preco, nome_limpo,
-    texto_intervalo, texto_medida, texto_preco,
+    AVISO_PADRAO, INTERVALO_PADRAO, Tempo, UnidadeTempo, ler_medida, ler_preco, nome_limpo,
+    texto_intervalo, texto_medida, texto_preco, validar_intervalo,
 };
 use super::tema::{AZUL, Paleta, Tema, VERDE, VERMELHO, negrito};
 use super::{Aba, App, Msg};
@@ -23,6 +23,10 @@ pub const META_TEMA: &str = "tema";
 pub const META_CEP: &str = "cep";
 pub const META_INTERVALO: &str = "intervalo_geral_min";
 pub const META_AVISO: &str = "intervalo_avisos_min";
+pub const META_FECHAR: &str = "fechar_para_bandeja";
+pub const META_AVISOS_LIGADOS: &str = crate::agenda::META_AVISOS_LIGADOS;
+/// Marca que o "iniciar com o Windows" padrao (ligado) ja foi aplicado uma vez.
+const META_INICIO: &str = "inicio_configurado";
 
 /// Grupos da API oferecidos na aba Lojas (GRUPOS_LOJAS do Python).
 const GRUPOS_LOJAS: [&str; 2] = ["Mercado", "Food Service"];
@@ -34,6 +38,9 @@ pub struct Ajustes {
     pub cep: Option<String>,
     pub intervalo: i64,
     pub aviso: i64,
+    pub fechar: bool,
+    pub avisos_ligados: bool,
+    pub inicio_configurado: bool,
 }
 
 pub struct Dados {
@@ -58,7 +65,8 @@ struct Edicao {
     nome: String,
     medida: String,
     alvo: String,
-    intervalo: String,
+    /// None = usa o intervalo geral.
+    intervalo: Option<Tempo>,
     ativo: bool,
     foto: Option<String>,
     por_loja: Vec<(String, Option<i64>)>,
@@ -97,9 +105,17 @@ pub struct Gerenciar {
     so_nao_lidos: bool,
     // ajustes
     cep_salvo: Option<String>,
-    intervalo: String,
-    aviso: String,
+    intervalo: Tempo,
+    aviso: Tempo,
     erro_ajustes: Option<String>,
+    pub fechar_bandeja: bool,
+    /// Ajustes de tempo: ultimo valor salvo, ultimo visto e quando mudou.
+    salvo: (i64, i64),
+    visto: (i64, i64),
+    mudou_em: f64,
+    msg_em: Option<f64>,
+    avisos_ligados: bool,
+    inicia_windows: bool,
     // operacoes
     gravando: bool,
     msg: Option<Result<String, String>>,
@@ -126,6 +142,9 @@ fn ler_dados(banco: &Path) -> Result<Dados, String> {
             cep: b.meta(META_CEP)?,
             intervalo: num(META_INTERVALO, INTERVALO_PADRAO)?,
             aviso: num(META_AVISO, AVISO_PADRAO)?,
+            fechar: b.meta(META_FECHAR)?.as_deref() != Some("0"),
+            avisos_ligados: b.meta(META_AVISOS_LIGADOS)?.as_deref() != Some("0"),
+            inicio_configurado: b.meta(META_INICIO)?.is_some(),
         },
     })
 }
@@ -236,7 +255,8 @@ impl App {
     pub(super) fn gravar_tema(&mut self, ctx: &egui::Context, t: Tema) {
         let v = t.texto().to_string();
         self.executar(ctx, move |b| {
-            b.gravar_meta(META_TEMA, &v).map(|_| String::new())
+            b.gravar_meta(META_TEMA, &v)
+                .map(|_| "ajustes salvos".to_string())
         });
     }
 
@@ -254,9 +274,27 @@ impl App {
                 g.cep_salvo = d.ajustes.cep.clone();
                 if !g.carregado {
                     g.cep = d.ajustes.cep.unwrap_or_default();
-                    g.intervalo = texto_intervalo(d.ajustes.intervalo);
-                    g.aviso = texto_intervalo(d.ajustes.aviso);
+                    g.intervalo = Tempo::de_min(d.ajustes.intervalo);
+                    g.aviso = Tempo::de_min(d.ajustes.aviso);
+                    g.salvo = (d.ajustes.intervalo, d.ajustes.aviso);
+                    g.visto = g.salvo;
                 }
+                g.fechar_bandeja = d.ajustes.fechar;
+                g.avisos_ligados = d.ajustes.avisos_ligados;
+                if !g.carregado {
+                    // padrao: iniciar com o Windows ligado, aplicado so na primeira vez
+                    if !d.ajustes.inicio_configurado && cfg!(windows) {
+                        let _ = crate::sistema::definir_inicio(true);
+                        let (banco, _) = (self.banco.clone(), ());
+                        std::thread::spawn(move || {
+                            if let Ok(b) = Banco::abrir(&banco) {
+                                let _ = b.gravar_meta(META_INICIO, "1");
+                            }
+                        });
+                    }
+                    self.ger.inicia_windows = crate::sistema::inicia_com_windows();
+                }
+                let g = &mut self.ger;
                 g.carregado = true;
                 if !g.tema_lido {
                     g.tema_lido = true;
@@ -294,15 +332,34 @@ impl App {
                 g.gravando = false;
                 match r {
                     Ok(t) if t.is_empty() => {}
-                    r => g.msg = Some(r),
+                    r => {
+                        g.msg = Some(r);
+                        g.msg_em = None;
+                    }
                 }
                 self.carregar(ctx);
                 self.carregar_ger(ctx);
+                self.acordar_agenda();
             }
         }
     }
 
     fn mensagem(&mut self, ui: &mut egui::Ui) {
+        // aviso de sucesso some sozinho depois de 3 s; erro fica ate fechar
+        let t = ui.input(|i| i.time);
+        match (&self.ger.msg, self.ger.msg_em) {
+            (Some(Ok(_)), None) => self.ger.msg_em = Some(t),
+            (Some(Ok(_)), Some(desde)) if t - desde > 3.0 => {
+                self.ger.msg = None;
+                self.ger.msg_em = None;
+            }
+            (None, Some(_)) | (Some(Err(_)), Some(_)) => self.ger.msg_em = None,
+            _ => {}
+        }
+        if matches!(self.ger.msg, Some(Ok(_))) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
+        }
         if let Some(m) = &self.ger.msg {
             let (t, c) = match m {
                 Ok(t) => (t.as_str(), VERDE),
@@ -458,7 +515,7 @@ impl App {
                                             .color(p.fraco),
                                         );
                                         ui.label(
-                                            RichText::new(&c.barcode).size(11.0).color(p.fraco),
+                                            RichText::new(&c.barcode).size(12.0).color(p.fraco),
                                         );
                                         if ja.contains(&c.barcode.as_str()) {
                                             ui.label(RichText::new("já na lista").color(p.fraco));
@@ -483,7 +540,7 @@ impl App {
                 nome: nome_limpo(&c.nome),
                 medida: c.medida.as_ref().map(texto_medida).unwrap_or_default(),
                 alvo: String::new(),
-                intervalo: String::new(),
+                intervalo: None,
                 ativo: true,
                 foto: c.foto,
                 por_loja: c.por_loja,
@@ -629,7 +686,7 @@ impl App {
                             .map(texto_medida)
                             .unwrap_or_default(),
                         alvo: g.produto.alvo.map(texto_preco).unwrap_or_default(),
-                        intervalo: g.intervalo_min.map(texto_intervalo).unwrap_or_default(),
+                        intervalo: g.intervalo_min.map(Tempo::de_min),
                         ativo: g.produto.ativo,
                         foto: None,
                         por_loja: vec![],
@@ -685,7 +742,7 @@ impl App {
             );
             ui.label(
                 RichText::new(format!("código de barras {}", e.barcode))
-                    .size(11.0)
+                    .size(12.0)
                     .color(p.fraco),
             );
             ui.add_space(8.0);
@@ -711,11 +768,18 @@ impl App {
                     );
                     ui.end_row();
                     ui.label("Intervalo");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut e.intervalo)
-                            .hint_text("vazio = o geral; ex.: 30 min, 2 h, 1 d")
-                            .desired_width(240.0),
-                    );
+                    ui.horizontal(|ui| {
+                        let mut proprio = e.intervalo.is_some();
+                        if ui.checkbox(&mut proprio, "próprio").changed() {
+                            e.intervalo = proprio.then(|| Tempo::de_min(INTERVALO_PADRAO));
+                        }
+                        match &mut e.intervalo {
+                            Some(t) => campo_tempo(ui, "iv_produto", t),
+                            None => {
+                                ui.label(RichText::new("usa o intervalo geral").color(p.fraco));
+                            }
+                        }
+                    });
                     ui.end_row();
                     ui.label("Ativo");
                     ui.checkbox(&mut e.ativo, "checar este produto");
@@ -774,11 +838,10 @@ impl App {
                 if nome.is_empty() {
                     return Err("o nome não pode ficar vazio".into());
                 }
-                let intervalo = if e.intervalo.trim().is_empty() {
-                    None
-                } else {
-                    Some(ler_intervalo(&e.intervalo)?)
-                };
+                let intervalo = e
+                    .intervalo
+                    .map(|t| validar_intervalo(t.minutos()))
+                    .transpose()?;
                 Ok((
                     ProdutoDb {
                         barcode: e.barcode.clone(),
@@ -1106,54 +1169,183 @@ impl App {
                 }
                 ui.end_row();
                 ui.label("Intervalo geral");
-                ui.add(egui::TextEdit::singleline(&mut self.ger.intervalo).desired_width(140.0));
+                campo_tempo(ui, "iv_geral", &mut self.ger.intervalo);
                 ui.label(
                     RichText::new("de 5 min a 30 dias; cada produto pode ter o seu").color(p.fraco),
                 );
                 ui.end_row();
                 ui.label("Tempo mínimo entre avisos");
-                ui.add(egui::TextEdit::singleline(&mut self.ger.aviso).desired_width(140.0));
+                campo_tempo(ui, "iv_avisos", &mut self.ger.aviso);
                 ui.label(
                     RichText::new("os avisos do Windows se juntam dentro deste tempo")
                         .color(p.fraco),
                 );
                 ui.end_row();
+                ui.label("Avisos do Windows");
+                if ui
+                    .checkbox(&mut self.ger.avisos_ligados, "ligados")
+                    .changed()
+                {
+                    let v = if self.ger.avisos_ligados { "1" } else { "0" };
+                    self.executar(ctx, move |b| {
+                        b.gravar_meta(META_AVISOS_LIGADOS, v)
+                            .map(|_| "ajustes salvos".to_string())
+                    });
+                }
+                ui.label("");
+                ui.end_row();
+                ui.label("Ao fechar a janela");
+                if ui
+                    .checkbox(&mut self.ger.fechar_bandeja, "continuar na bandeja")
+                    .changed()
+                {
+                    let v = if self.ger.fechar_bandeja { "1" } else { "0" };
+                    self.executar(ctx, move |b| {
+                        b.gravar_meta(META_FECHAR, v)
+                            .map(|_| "ajustes salvos".to_string())
+                    });
+                }
+                ui.label(
+                    RichText::new("para sair de vez, use \"Sair\" no menu do ícone da bandeja")
+                        .color(p.fraco),
+                );
+                ui.end_row();
+                ui.label("Iniciar com o Windows");
+                if ui
+                    .add_enabled(
+                        cfg!(windows),
+                        egui::Checkbox::new(
+                            &mut self.ger.inicia_windows,
+                            "abrir na bandeja ao ligar o PC",
+                        ),
+                    )
+                    .changed()
+                {
+                    if let Err(e) = crate::sistema::definir_inicio(self.ger.inicia_windows) {
+                        self.ger.erro_ajustes = Some(e);
+                    }
+                    self.ger.inicia_windows = crate::sistema::inicia_com_windows();
+                }
+                ui.label("");
+                ui.end_row();
             });
         ui.add_space(6.0);
         ui.label(
-            RichText::new("A checagem automática e os avisos do Windows chegam na próxima fase; aqui eles já ficam guardados.")
-                .size(12.0)
-                .color(p.fraco),
+            RichText::new(match self.proxima {
+                Some(t) => format!(
+                    "Próxima checagem automática: {}",
+                    super::texto_dica(Some(t), 0)
+                        .lines()
+                        .nth(1)
+                        .unwrap_or("")
+                        .trim_start_matches("próxima checagem ")
+                ),
+                None => "A checagem automática começa quando houver produtos ativos.".into(),
+            })
+            .size(13.0)
+            .color(p.fraco),
         );
         if let Some(e) = &self.ger.erro_ajustes {
             ui.label(RichText::new(e).color(VERMELHO));
         }
-        ui.add_space(8.0);
-        if ui
-            .add_enabled(
-                !self.ger.gravando,
-                egui::Button::new(RichText::new("Salvar ajustes").color(Color32::WHITE)).fill(AZUL),
-            )
-            .clicked()
-        {
-            match (
-                ler_intervalo(&self.ger.intervalo),
-                ler_intervalo(&self.ger.aviso),
-            ) {
-                (Ok(iv), Ok(av)) => {
-                    self.ger.erro_ajustes = None;
-                    self.ger.intervalo = texto_intervalo(iv);
-                    self.ger.aviso = texto_intervalo(av);
-                    self.executar(ctx, move |b| {
-                        b.gravar_meta(META_INTERVALO, &iv.to_string())?;
-                        b.gravar_meta(META_AVISO, &av.to_string())?;
-                        Ok("ajustes salvos".into())
-                    });
+        // salva sozinho: 0,7 s depois da ultima mudanca, com o mouse solto
+        let atual = (self.ger.intervalo.minutos(), self.ger.aviso.minutos());
+        let agora = ctx.input(|i| i.time);
+        if self.ger.carregado && atual != self.ger.visto {
+            self.ger.visto = atual;
+            self.ger.mudou_em = agora;
+        }
+        if self.ger.carregado && atual != self.ger.salvo {
+            let solto = !ctx.input(|i| i.pointer.any_down());
+            if solto && agora - self.ger.mudou_em > 0.7 && !self.ger.gravando {
+                let (iv, av) = atual;
+                let ok = validar_intervalo(iv).and_then(|iv| {
+                    if (0..=1440).contains(&av) {
+                        Ok((iv, av))
+                    } else {
+                        Err("o tempo entre avisos vai de 0 a 1 dia".to_string())
+                    }
+                });
+                self.ger.salvo = atual;
+                match ok {
+                    Ok((iv, av)) => {
+                        self.ger.erro_ajustes = None;
+                        self.executar(ctx, move |b| {
+                            b.gravar_meta(META_INTERVALO, &iv.to_string())?;
+                            b.gravar_meta(META_AVISO, &av.to_string())?;
+                            Ok("ajustes salvos".into())
+                        });
+                    }
+                    Err(e) => self.ger.erro_ajustes = Some(e),
                 }
-                (Err(e), _) | (_, Err(e)) => self.ger.erro_ajustes = Some(e),
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(300));
             }
         }
+        self.sobre(ui, p);
     }
+
+    fn sobre(&mut self, ui: &mut egui::Ui, p: &Paleta) {
+        ui.add_space(24.0);
+        ui.separator();
+        ui.label(RichText::new("Sobre").font(negrito(16.0)).color(p.texto));
+        ui.add_space(4.0);
+        let pasta = self
+            .banco
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        egui::Grid::new("sobre")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Versão");
+                ui.label(format!(
+                    "{}{}",
+                    env!("CARGO_PKG_VERSION"),
+                    if crate::banco::instalado() {
+                        " (instalado)"
+                    } else {
+                        " (portátil)"
+                    }
+                ));
+                ui.end_row();
+                ui.label("Pasta dos dados");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(pasta.display().to_string()).color(p.fraco));
+                    if ui.button("Abrir").clicked() {
+                        crate::sistema::abrir_pasta(&pasta);
+                    }
+                });
+                ui.end_row();
+            });
+    }
+}
+
+/// Campo de tempo: numero (arraste ou digite) + unidade (minutos, horas, dias).
+fn campo_tempo(ui: &mut egui::Ui, id: &str, t: &mut Tempo) {
+    ui.horizontal(|ui| {
+        let max = match t.unidade {
+            UnidadeTempo::Min => 59 * 24 * 30,
+            UnidadeTempo::H => 24 * 30,
+            UnidadeTempo::D => 30,
+        };
+        ui.add(
+            egui::DragValue::new(&mut t.valor)
+                .range(0..=max)
+                .speed(0.2)
+                .min_decimals(0)
+                .max_decimals(0),
+        );
+        egui::ComboBox::from_id_salt(id)
+            .width(90.0)
+            .selected_text(t.unidade.texto())
+            .show_ui(ui, |ui| {
+                for u in UnidadeTempo::TODAS {
+                    ui.selectable_value(&mut t.unidade, u, u.texto());
+                }
+            });
+    });
 }
 
 #[cfg(test)]

@@ -20,13 +20,35 @@ use crate::config::{
 };
 
 /// dados\monitor-precos.db ao lado do .exe (ou na pasta atual, se o .exe nao for achado).
-pub fn caminho_padrao() -> PathBuf {
+pub const ARQUIVO_BANCO: &str = "monitor-precos.db";
+pub const NOME_PASTA: &str = "Monitor de Preços";
+
+/// Pasta do .exe.
+pub fn pasta_exe() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(Path::to_path_buf))
         .unwrap_or_default()
-        .join("dados")
-        .join("monitor-precos.db")
+}
+
+/// Pasta dos dados: `dados` ao lado do .exe se ela existir (modo portatil, como
+/// C:\teste-mp) ou se nao houver LOCALAPPDATA; senao %LOCALAPPDATA%\Monitor de Precos.
+pub fn pasta_dados(exe: &Path, local_appdata: Option<&Path>) -> PathBuf {
+    let portatil = exe.join("dados");
+    match local_appdata {
+        Some(l) if !portatil.is_dir() => l.join(NOME_PASTA),
+        _ => portatil,
+    }
+}
+
+/// Instalado pelo instalador (tem o desinstalador do Inno Setup ao lado).
+pub fn instalado() -> bool {
+    pasta_exe().join("unins000.exe").is_file()
+}
+
+pub fn caminho_padrao() -> PathBuf {
+    let l = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    pasta_dados(&pasta_exe(), l.as_deref()).join(ARQUIVO_BANCO)
 }
 
 /// Hora local com fuso, ex.: 2026-12-16T08:00:03-03:00.
@@ -50,7 +72,13 @@ pub(crate) fn checar_no_banco(op: &Opcoes, inicio: Instant) -> Result<Relatorio,
         })?;
     }
     let lojas = banco.lojas()?;
-    let produtos = banco.produtos()?;
+    let mut produtos = banco.produtos()?;
+    if let Some(so) = &op.so {
+        produtos.retain(|p| so.contains(&p.barcode));
+    }
+    if produtos.is_empty() && op.so.is_some() {
+        return Err("nenhum produto para checar".into());
+    }
     if produtos.is_empty() {
         return Err(format!(
             "banco sem produtos ({}): rode antes monitor-precos --importar <pasta do script Python>",
@@ -103,7 +131,7 @@ pub(crate) fn checar_no_banco(op: &Opcoes, inicio: Instant) -> Result<Relatorio,
     if op.arquivo.is_none() {
         banco.salvar_ext(&r.ext)?;
     }
-    let nova = nova_checagem(&r, comeco, agora());
+    let nova = nova_checagem(&r, comeco, agora(), op.agenda);
     r.gravado = Some(banco.gravar_checagem(&nova)?);
     for p in &r.produtos {
         if let Some(f) = &p.resumo.foto {
@@ -206,11 +234,15 @@ fn resultado(p: &ResultadoProduto) -> ResultadoGravar {
     }
 }
 
-fn nova_checagem(r: &Relatorio, inicio: String, fim: String) -> NovaChecagem {
+fn nova_checagem(r: &Relatorio, inicio: String, fim: String, agenda: bool) -> NovaChecagem {
     NovaChecagem {
         inicio,
         fim,
-        origem: Origem::Manual,
+        origem: if agenda {
+            Origem::Agenda
+        } else {
+            Origem::Manual
+        },
         modo: r.etapas.modos.join("+"),
         pedidos: r.etapas.pedidos as u32,
         repetidos: r.etapas.repetidas as u32,
@@ -396,6 +428,28 @@ pub fn resumo(banco: &Option<PathBuf>) -> Result<String, String> {
         b.contar("avisos")?
     ));
     Ok(o.join("\n"))
+}
+
+#[cfg(test)]
+mod testes_pasta {
+    use super::*;
+
+    fn tmp(nome: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("mp-pasta-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).expect("tmp");
+        p
+    }
+
+    #[test]
+    fn portatil_quando_ha_dados_ao_lado() {
+        let exe = tmp("exe");
+        let l = tmp("local");
+        assert_eq!(pasta_dados(&exe, Some(&l)), l.join(NOME_PASTA));
+        assert_eq!(pasta_dados(&exe, None), exe.join("dados"));
+        std::fs::create_dir_all(exe.join("dados")).expect("dados");
+        assert_eq!(pasta_dados(&exe, Some(&l)), exe.join("dados"));
+    }
 }
 
 #[cfg(test)]

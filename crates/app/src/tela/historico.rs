@@ -39,8 +39,34 @@ fn valor(c: &Cartao, centavos: i64, por_un: bool) -> Option<f64> {
     Some(v as f64 / 100.0)
 }
 
-/// Linhas em degraus: um trecho por sequencia com preco; degrau com mais de 24 h
-/// sem checagem sai tracejado; sem estoque vira lacuna.
+/// Trechos do grafico em degraus: (inicio, fim, tracejado). So horizontais e verticais;
+/// tracejado quando passaram mais de 24 h sem checagem; sem estoque vira lacuna.
+pub fn degraus(pts: &[(f64, Option<f64>)], agora: f64) -> Vec<([f64; 2], [f64; 2], bool)> {
+    let mut segs = Vec::new();
+    let mut ant: Option<(f64, f64)> = None;
+    for &(x, v) in pts {
+        if let Some((xa, va)) = ant {
+            let longe = x - xa > 1.0;
+            segs.push(([xa, va], [x, va], longe));
+            if let Some(v) = v
+                && (v - va).abs() > 1e-9
+            {
+                segs.push(([x, va], [x, v], longe));
+            }
+        }
+        ant = v.map(|v| (x, v));
+    }
+    if let Some((xa, va)) = ant
+        && agora > xa + 1e-4
+    {
+        segs.push(([xa, va], [agora, va], agora - xa > 1.0));
+    }
+    segs.retain(|(a, b, _)| (a[0] - b[0]).abs() > 1e-9 || (a[1] - b[1]).abs() > 1e-9);
+    segs
+}
+
+/// Cada trecho e uma linha de 2 pontos: sem juncoes entre trechos, o desenho nunca
+/// "preenche" o canto do degrau.
 fn linhas(
     nome: &str,
     c: &Cartao,
@@ -49,71 +75,31 @@ fn linhas(
     cor: Color32,
     agora: f64,
 ) -> Vec<Line<'static>> {
-    let mut saida = Vec::new();
-    let mut trecho: Vec<[f64; 2]> = Vec::new();
-    let mut tracejados: Vec<Vec<[f64; 2]>> = Vec::new();
-    let mut anterior: Option<(f64, f64)> = None;
     let pts: Vec<(f64, Option<f64>)> = serie
         .iter()
         .filter_map(|p| dias(&p.quando).map(|x| (x, p.menor.and_then(|m| valor(c, m, por_un)))))
         .collect();
-    let fechar = |t: &mut Vec<[f64; 2]>, saida: &mut Vec<Line<'static>>, primeiro: bool| {
-        if t.len() >= 2 {
+    let segs = degraus(&pts, agora);
+    let primeiro = segs.iter().position(|s| !s.2).unwrap_or(0);
+    segs.into_iter()
+        .enumerate()
+        .map(|(i, (a, b, tracejado))| {
             let l = Line::new(
-                if primeiro {
+                if i == primeiro {
                     nome.to_string()
                 } else {
                     String::new()
                 },
-                PlotPoints::new(std::mem::take(t)),
+                PlotPoints::new(vec![a, b]),
             )
-            .color(cor)
-            .width(2.0);
-            saida.push(l);
-        }
-        t.clear();
-    };
-    let mut primeiro = true;
-    for (x, v) in pts {
-        match v {
-            Some(v) => {
-                if let Some((xa, va)) = anterior {
-                    if x - xa > 1.0 {
-                        // lacuna longa: fecha o trecho e liga com tracejado
-                        trecho.push([xa, va]);
-                        fechar(&mut trecho, &mut saida, primeiro);
-                        primeiro = false;
-                        tracejados.push(vec![[xa, va], [x, va], [x, v]]);
-                    } else {
-                        trecho.push([x, va]);
-                    }
-                }
-                trecho.push([x, v]);
-                anterior = Some((x, v));
+            .color(cor);
+            if tracejado {
+                l.width(1.5).style(LineStyle::dashed_loose())
+            } else {
+                l.width(2.0)
             }
-            None => {
-                if let Some((_, va)) = anterior {
-                    trecho.push([x, va]);
-                }
-                fechar(&mut trecho, &mut saida, primeiro);
-                primeiro = primeiro && saida.is_empty();
-                anterior = None;
-            }
-        }
-    }
-    if let Some((xa, va)) = anterior {
-        trecho.push([agora.max(xa), va]);
-    }
-    fechar(&mut trecho, &mut saida, primeiro);
-    for t in tracejados {
-        saida.push(
-            Line::new(String::new(), PlotPoints::new(t))
-                .color(cor)
-                .width(1.5)
-                .style(LineStyle::dashed_loose()),
-        );
-    }
-    saida
+        })
+        .collect()
 }
 
 fn eixo_data(x: f64) -> String {
@@ -159,6 +145,14 @@ pub fn grafico_produto(
         .collect();
     let menor = pontos.iter().min_by(|a, b| a.1.total_cmp(&b.1));
     let maior = pontos.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+    let x0 = pontos.iter().map(|p| p.0).fold(f64::MAX, f64::min);
+    let x1 = pontos
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::MIN, f64::max)
+        .max(agora);
+    // preco sempre igual: so um marcador
+    let maior = maior.filter(|m| menor.is_none_or(|n| (m.1 - n.1).abs() > 1e-9));
     let alvo = c.alvo.and_then(|a| valor(c, a, por_un));
     let cor_texto = p.texto;
     Plot::new(("historico", c.barcode.clone()))
@@ -198,9 +192,14 @@ pub fn grafico_produto(
                                 data_curta(&s.quando)
                             ))
                             .color(cor_texto)
-                            .size(12.0),
+                            .size(13.0),
                         )
-                        .anchor(egui::Align2::LEFT_BOTTOM),
+                        // perto da borda direita o rotulo vai para a esquerda do ponto
+                        .anchor(if *x > x0 + 0.75 * (x1 - x0) {
+                            egui::Align2::RIGHT_BOTTOM
+                        } else {
+                            egui::Align2::LEFT_BOTTOM
+                        }),
                     );
                 }
             }
@@ -272,4 +271,24 @@ pub fn series_de<'a>(
     series: &'a HashMap<String, Vec<PontoSerie>>,
 ) -> Vec<Option<&'a Vec<PontoSerie>>> {
     bcs.iter().map(|b| series.get(b)).collect()
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn degraus_em_90_graus_e_tracejado_so_com_24h() {
+        // 3 checagens: 2,39 -> 2,39 (6 h depois) -> 1,79 (2 dias depois); agora = +1 h
+        let pts = [(0.0, Some(2.39)), (0.25, Some(2.39)), (2.25, Some(1.79))];
+        let s = degraus(&pts, 2.25 + 1.0 / 24.0);
+        for (a, b, _) in &s {
+            assert!(a[0] == b[0] || a[1] == b[1], "so horizontal ou vertical");
+        }
+        let tracejados: Vec<bool> = s.iter().map(|t| t.2).collect();
+        assert_eq!(tracejados, [false, true, true, false]);
+        // sem estoque: lacuna (nada liga ao proximo preco)
+        let s = degraus(&[(0.0, Some(1.0)), (0.1, None), (0.2, Some(2.0))], 0.2);
+        assert_eq!(s.len(), 1);
+    }
 }
