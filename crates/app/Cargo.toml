@@ -13,6 +13,10 @@ path = "src/main.rs"
 [lib]
 path = "src/lib.rs"
 
+[build-dependencies]
+# Grava o icone e o nome dentro do .exe no Windows (MIT); so roda no build.
+winresource = "=0.1.34"
+
 [dependencies]
 nucleo = { path = "../nucleo" }
 mateus = { path = "../mateus" }
@@ -32,3 +36,16 @@ image = { version = "=0.25.10", default-features = false, features = ["jpeg", "p
 # So para compilar e testar no Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "=0.38.1", default-features = false, features = ["x11"] }
+
+# So no Windows (fase 5).
+[target.'cfg(windows)'.dependencies]
+# Icone e menu da bandeja (MIT/Apache, da familia tauri/winit).
+tray-icon = { version = "=0.28.0", default-features = false }
+# Notificacao nativa do Windows (MIT/Apache), sem PowerShell.
+tauri-winrt-notification = "=0.8.1"
+# Chave HKCU\...\Run para iniciar com o Windows (MIT).
+winreg = "=0.56.0"
+# Mostrar/esconder a janela pela bandeja direto no Win32 (MIT/Apache; ja vem com tray-icon).
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# Pegar o HWND da janela do eframe (MIT/Apache/Zlib; ja vem com o eframe).
+raw-window-handle = "=0.6.2"

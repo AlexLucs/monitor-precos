@@ -1,0 +1,373 @@
+//! Fase 5: agenda automatica. Uma thread so faz todas as checagens (agenda e "Checar
+//! agora"), entao nunca ha duas ao mesmo tempo. Depois de cada rodada mostra os avisos
+//! novos no Windows, juntando os que chegam dentro do tempo minimo entre avisos.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::Duration;
+
+use dados::{AvisoDb, Banco};
+
+use crate::checar::{Opcoes, checar};
+use crate::tela::formulario::{AVISO_PADRAO, INTERVALO_PADRAO};
+
+/// Chaves na tabela meta.
+pub const META_INTERVALO: &str = "intervalo_geral_min";
+pub const META_AVISO: &str = "intervalo_avisos_min";
+pub const META_AVISOS_LIGADOS: &str = "avisos_ligados";
+const META_NOTIF_INICIO: &str = "notificacoes_desde";
+
+const PASSO: Duration = Duration::from_secs(30);
+/// Sem internet: espera antes de tentar de novo.
+const ESPERA_SEM_REDE: i64 = 5 * 60;
+
+/// Deslocamento fixo do produto dentro do intervalo (FNV-1a do codigo de barras), para
+/// espalhar as checagens de forma previsivel.
+pub fn deslocamento(barcode: &str, intervalo_s: i64) -> i64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in barcode.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    (h % intervalo_s.max(1) as u64) as i64
+}
+
+/// Proximo horario (unix, s) do produto: o primeiro horario da sua grade
+/// (deslocamento + k * intervalo) que fica a pelo menos meio intervalo da ultima checagem.
+/// Nunca checado = agora.
+pub fn proximo(barcode: &str, intervalo_min: i64, ultima: Option<i64>, agora: i64) -> i64 {
+    let Some(u) = ultima else {
+        return agora;
+    };
+    let iv = intervalo_min.max(1) * 60;
+    let off = deslocamento(barcode, iv);
+    let cedo = u + iv / 2;
+    let k = (cedo - off).div_euclid(iv) + i64::from((cedo - off).rem_euclid(iv) != 0);
+    off + k * iv
+}
+
+/// Produtos (barcode, intervalo proprio) vencidos agora.
+pub fn vencidos(
+    itens: &[(String, Option<i64>)],
+    geral: i64,
+    ultimas: &HashMap<String, i64>,
+    agora: i64,
+) -> Vec<String> {
+    itens
+        .iter()
+        .filter(|(bc, iv)| {
+            proximo(bc, iv.unwrap_or(geral), ultimas.get(bc).copied(), agora) <= agora
+        })
+        .map(|(bc, _)| bc.clone())
+        .collect()
+}
+
+/// Horario da proxima checagem entre todos os produtos.
+pub fn proxima_vez(
+    itens: &[(String, Option<i64>)],
+    geral: i64,
+    ultimas: &HashMap<String, i64>,
+    agora: i64,
+) -> Option<i64> {
+    itens
+        .iter()
+        .map(|(bc, iv)| proximo(bc, iv.unwrap_or(geral), ultimas.get(bc).copied(), agora))
+        .min()
+}
+
+/// Titulo e texto da notificacao do Windows para os avisos juntados.
+pub fn resumo_notificacao(avisos: &[AvisoDb]) -> Option<(String, String)> {
+    match avisos {
+        [] => None,
+        [a] => Some((a.nome.clone(), a.texto.clone())),
+        _ => {
+            let mut nomes: Vec<&str> = Vec::new();
+            for a in avisos {
+                if !nomes.contains(&a.nome.as_str()) {
+                    nomes.push(&a.nome);
+                }
+            }
+            let titulo = if nomes.len() == 1 {
+                format!("{}: {} avisos", nomes[0], avisos.len())
+            } else {
+                format!("{} produtos com novidade", nomes.len())
+            };
+            let mut linhas: Vec<String> = Vec::new();
+            for a in avisos.iter().rev() {
+                if linhas.len() == 3 {
+                    break;
+                }
+                if !linhas
+                    .iter()
+                    .any(|l| l.starts_with(&format!("{}: ", a.nome)))
+                {
+                    linhas.push(format!("{}: {}", a.nome, a.texto));
+                }
+            }
+            if nomes.len() > linhas.len() {
+                linhas.push(format!("e mais {}", nomes.len() - linhas.len()));
+            }
+            Some((titulo, linhas.join("\n")))
+        }
+    }
+}
+
+fn unix(rfc: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(rfc)
+        .ok()
+        .map(|d| d.timestamp())
+}
+
+fn agora_unix() -> i64 {
+    chrono::Local::now().timestamp()
+}
+
+pub enum Pedido {
+    /// "Checar agora": todos os ativos.
+    ChecarTudo,
+    /// Releia ajustes e produtos (algo mudou na janela).
+    Acordar,
+    /// Pausa os avisos do Windows ate este horario (unix).
+    PausarAvisos(i64),
+}
+
+pub enum Evento {
+    /// Uma checagem comecou (true) ou terminou (false).
+    Checando(bool),
+    /// Resultado de uma checagem (texto para a barra de status).
+    Checagem(Result<String, String>),
+    /// Proxima checagem prevista (unix) e avisos nao lidos.
+    Situacao {
+        proxima: Option<i64>,
+        nao_lidos: i64,
+    },
+}
+
+pub struct Agenda {
+    pub tx: Sender<Pedido>,
+}
+
+impl Agenda {
+    /// Inicia a thread. `ao_evento` recebe o que a janela e a bandeja mostram;
+    /// `notificar` mostra a notificacao do Windows.
+    pub fn iniciar(
+        banco: PathBuf,
+        ao_evento: impl Fn(Evento) + Send + 'static,
+        notificar: impl Fn(&str, &str) + Send + 'static,
+    ) -> Agenda {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || rodar(banco, rx, ao_evento, notificar));
+        Agenda { tx }
+    }
+}
+
+struct Estado {
+    espera_ate: i64,
+    ultimo_aviso: i64,
+    pausado_ate: i64,
+}
+
+fn rodar(
+    banco: PathBuf,
+    rx: Receiver<Pedido>,
+    ao_evento: impl Fn(Evento),
+    notificar: impl Fn(&str, &str),
+) {
+    let mut e = Estado {
+        espera_ate: 0,
+        ultimo_aviso: 0,
+        pausado_ate: 0,
+    };
+    // avisos de antes da agenda existir (importados, fases 3 e 4) nao viram notificacao
+    if let Ok(b) = Banco::abrir(&banco)
+        && matches!(b.meta(META_NOTIF_INICIO), Ok(None))
+    {
+        let _ = b.marcar_notificados(None);
+        let _ = b.gravar_meta(META_NOTIF_INICIO, &crate::banco::agora());
+    }
+    let mut tudo = false;
+    loop {
+        let _ = rodada(&banco, &mut e, tudo, &ao_evento, &notificar);
+        tudo = false;
+        match rx.recv_timeout(PASSO) {
+            Ok(Pedido::ChecarTudo) => tudo = true,
+            Ok(Pedido::Acordar) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Pedido::PausarAvisos(ate)) => e.pausado_ate = ate,
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        // junta pedidos acumulados
+        while let Ok(p) = rx.try_recv() {
+            match p {
+                Pedido::ChecarTudo => tudo = true,
+                Pedido::PausarAvisos(ate) => e.pausado_ate = ate,
+                Pedido::Acordar => {}
+            }
+        }
+    }
+}
+
+fn rodada(
+    banco: &std::path::Path,
+    e: &mut Estado,
+    tudo: bool,
+    ao_evento: &impl Fn(Evento),
+    notificar: &impl Fn(&str, &str),
+) -> Result<(), String> {
+    let b = Banco::abrir(banco)?;
+    let geral = num_meta(&b, META_INTERVALO, INTERVALO_PADRAO);
+    let itens: Vec<(String, Option<i64>)> = b
+        .produtos_gerenciar()?
+        .into_iter()
+        .filter(|p| p.produto.ativo)
+        .map(|p| (p.produto.barcode, p.intervalo_min))
+        .collect();
+    let ultimas = |b: &Banco| -> Result<HashMap<String, i64>, String> {
+        Ok(b.ultimas_checagens()?
+            .into_iter()
+            .filter_map(|(k, v)| unix(&v).map(|t| (k, t)))
+            .collect())
+    };
+    let agora = agora_unix();
+    let alvo: Vec<String> = if tudo {
+        itens.iter().map(|(bc, _)| bc.clone()).collect()
+    } else if agora >= e.espera_ate {
+        vencidos(&itens, geral, &ultimas(&b)?, agora)
+    } else {
+        Vec::new()
+    };
+    drop(b);
+    if !alvo.is_empty() {
+        ao_evento(Evento::Checando(true));
+        let r = checar(&Opcoes {
+            banco: Some(banco.to_path_buf()),
+            so: (!tudo).then(|| alvo.clone()),
+            agenda: !tudo,
+            ..Opcoes::default()
+        });
+        let texto = r.map(|r| {
+            let avisos: usize = r.produtos.iter().map(|p| p.decisao.avisos.len()).sum();
+            let sem_rede = !r.produtos.is_empty()
+                && r.produtos
+                    .iter()
+                    .all(|p| p.decisao.motivo == nucleo::decisao::Motivo::SemDados);
+            if sem_rede {
+                e.espera_ate = agora_unix() + ESPERA_SEM_REDE;
+            }
+            format!(
+                "{} {}: {} produtos, {} {} em {:.1} s{}",
+                if tudo {
+                    "checagem"
+                } else {
+                    "checagem automática"
+                },
+                chrono::Local::now().format("%H:%M"),
+                r.produtos.len(),
+                avisos,
+                if avisos == 1 { "aviso" } else { "avisos" },
+                r.tempo.as_secs_f64(),
+                if sem_rede {
+                    " (sem resposta; tento de novo em 5 min)"
+                } else {
+                    ""
+                }
+            )
+        });
+        if texto.is_err() {
+            e.espera_ate = agora_unix() + ESPERA_SEM_REDE;
+        }
+        ao_evento(Evento::Checagem(texto));
+        ao_evento(Evento::Checando(false));
+    }
+    let b = Banco::abrir(banco)?;
+    // avisos do Windows
+    let agora = agora_unix();
+    let minimo = num_meta(&b, META_AVISO, AVISO_PADRAO) * 60;
+    let ligados = b.meta(META_AVISOS_LIGADOS)?.as_deref() != Some("0");
+    if agora - e.ultimo_aviso >= minimo {
+        let pend = b.avisos_pendentes()?;
+        if !pend.is_empty() {
+            if ligados
+                && agora >= e.pausado_ate
+                && let Some((t, c)) = resumo_notificacao(&pend)
+            {
+                notificar(&t, &c);
+                e.ultimo_aviso = agora;
+            }
+            let ids: Vec<i64> = pend.iter().map(|a| a.id).collect();
+            b.marcar_notificados(Some(&ids))?;
+        }
+    }
+    let proxima = proxima_vez(&itens, geral, &ultimas(&b)?, agora);
+    ao_evento(Evento::Situacao {
+        proxima: proxima.map(|p| p.max(e.espera_ate)),
+        nao_lidos: b.nao_lidos()?,
+    });
+    Ok(())
+}
+
+fn num_meta(b: &Banco, chave: &str, padrao: i64) -> i64 {
+    b.meta(chave)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(padrao)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn grade_previsivel_e_espalhada() {
+        let iv = 60;
+        let a = proximo("789", iv, Some(1_000_000), 0);
+        let off = deslocamento("789", iv * 60);
+        assert_eq!((a - off) % 3600, 0, "cai na grade do produto");
+        assert!((1_000_000 + 1800..1_000_000 + 1800 + 3600).contains(&a));
+        // a seguinte fica exatamente um intervalo depois
+        assert_eq!(proximo("789", iv, Some(a), 0), a + 3600);
+        // produtos diferentes caem em minutos diferentes
+        assert_ne!(deslocamento("789", 3600), deslocamento("790", 3600));
+        assert_eq!(proximo("x", iv, None, 42), 42, "nunca checado vence ja");
+    }
+
+    #[test]
+    fn vencidos_usa_intervalo_proprio_ou_geral() {
+        let itens = vec![("a".to_string(), None), ("b".to_string(), Some(5))];
+        let mut ult = HashMap::new();
+        ult.insert("a".to_string(), 0);
+        ult.insert("b".to_string(), 0);
+        let agora = 20 * 60;
+        // geral 60 min: "a" ainda nao venceu; "b" (5 min) sim
+        assert_eq!(vencidos(&itens, 60, &ult, agora), ["b"]);
+        assert!(proxima_vez(&itens, 60, &ult, agora).is_some());
+    }
+
+    fn av(id: i64, nome: &str, texto: &str) -> AvisoDb {
+        AvisoDb {
+            id,
+            barcode: nome.into(),
+            nome: nome.into(),
+            quando: String::new(),
+            tipo: "preco".into(),
+            anterior: None,
+            novo: None,
+            texto: texto.into(),
+            lido: false,
+        }
+    }
+
+    #[test]
+    fn resumo_junta_os_avisos() {
+        assert_eq!(resumo_notificacao(&[]), None);
+        assert_eq!(
+            resumo_notificacao(&[av(1, "Coca", "R$ 9 → R$ 8")]),
+            Some(("Coca".into(), "R$ 9 → R$ 8".into()))
+        );
+        let v: Vec<AvisoDb> = (0..6).map(|i| av(i, &format!("P{i}"), "x")).collect();
+        let (t, c) = resumo_notificacao(&v).expect("resumo");
+        assert_eq!(t, "6 produtos com novidade");
+        assert_eq!(c, "P5: x\nP4: x\nP3: x\ne mais 3");
+    }
+}

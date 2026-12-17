@@ -4,9 +4,9 @@ name: App
 on:
   push:
     branches: [main]
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", ".github/workflows/app.yml"]
+    paths: ["crates/**", "instalador/**", "Cargo.toml", "Cargo.lock", ".github/workflows/app.yml"]
   pull_request:
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", ".github/workflows/app.yml"]
+    paths: ["crates/**", "instalador/**", "Cargo.toml", "Cargo.lock", ".github/workflows/app.yml"]
   workflow_dispatch:
 
 permissions:
@@ -48,7 +48,15 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p app
 
+      - name: Instalador (Inno Setup)
+        run: |
+          choco install innosetup -y --no-progress
+          ./target/release/monitor-precos.exe --gravar-icone target/monitor-precos.ico
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" //DVersao=0.0.0-teste instalador/monitor-precos.iss
+
       - uses: actions/upload-artifact@v4
         with:
           name: monitor-precos
-          path: target/release/monitor-precos.exe
+          path: |
+            target/release/monitor-precos.exe
+            instalador/saida/*.exe
