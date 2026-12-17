@@ -19,7 +19,7 @@
 - Versões fixadas com `=` no `Cargo.toml`; `Cargo.lock` versionado. Toda dependência nova com comentário: o que resolve e licença.
 - Nada de coordenadas, `_config.json`, `_estado.json` ou respostas com localização no repositório. Coordenadas vêm de `dados/local.json` (ignorado pelo git) ou ficam ausentes.
 - Antes de cada commit: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
-- Mudanças de comportamento já aprovadas no desenho: no máximo **4** pedidos simultâneos (Python: 10); **jitter** 0–1500 ms antes de cada pedido e ordem embaralhada; teto de **60 pedidos/min**. Qualquer outra diferença em relação ao Python: parar e apresentar ao Leon.
+- Mudanças de comportamento já aprovadas no desenho: no máximo **4** pedidos simultâneos (Python: 10); **jitter** 0–1500 ms antes de cada pedido e ordem embaralhada; teto de **60 pedidos/min**. Qualquer outra diferença em relação ao Python: parar e apresentar ao usuário.
 - Constantes copiadas do Python: `MAX_CODIGOS_GRUPO=20`, `HITS_CODIGO=5`, `PRAZO_REDE_S=45`, `PRAZO_LOJAS_S=8`, `TIMEOUT_CONEXAO_S=4`, `TIMEOUT_OCIOSO_S=10`, `MAX_BYTES=5 MiB`, `MAX_DESCOMPRIMIDO=20 MiB`, `TOL_PRECO=0.005`, `CHECAGENS_PARA_SUMIDO=3`, `ESTREIA_ESPERA=3`, `ALVO_MODO="destacar"`, `JUNTAR_LOJAS_EQUIVALENTES=true`, `COMPARAR_POR_UNIDADE=true`, `PALAVRAS_EXCLUIDAS=[]`, `REPETIR_FALHAS_DO_LOTE=true`; caminhos, índices, `SERVICO="meilisearch"`, `FACETS` e `CABECALHOS` (com `User-Agent: mateusmais`) exatamente como no Python.
 
 ## Review Focus
@@ -192,7 +192,7 @@ Dependência: `ureq = "=3.x.y"` (versão mais recente na hora; MIT/Apache; HTTP 
 - [ ] **Step 1: testes** (`crates/app`, com `--arquivo` e arquivos sintéticos em `crates/app/tests/dados/`, sem localização): saída de dois produtos com uma loja sem resposta tem `Parcial`/`Mudou` nas linhas certas; estado ausente → todos `Novo` e aviso "estado não encontrado"; estado ilegível → idem com "estado ilegível"; config com barcode inválido → erro com o mesmo texto do Python.
 - [ ] **Step 2–4:** falham → implementar → passam.
 - [ ] **Step 5:** `app.yml`: igual ao `fase0.yml`, mas `working-directory: .`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --locked`, `cargo build --release -p app`, artefato `monitor-precos.exe`.
-- [ ] **Step 6:** `docs/fase1-comparar.md`: como o Leon compara no Windows — (1) `python mateusmais_to_rss_v8.py --diagnostico --salvar` gera o arquivo de respostas; (2) `monitor-precos --checar --config _config.json --estado _estado.json --arquivo <respostas>`; (3) conferir por produto menor, lojas e "nesta checagem"; (4) rodar sem `--arquivo` para medir o tempo real.
+- [ ] **Step 6:** `docs/fase1-comparar.md`: como o usuário compara no Windows — (1) `python mateusmais_to_rss_v8.py --diagnostico --salvar` gera o arquivo de respostas; (2) `monitor-precos --checar --config _config.json --estado _estado.json --arquivo <respostas>`; (3) conferir por produto menor, lojas e "nesta checagem"; (4) rodar sem `--arquivo` para medir o tempo real.
 - [ ] **Step 7:** commit `app: comando --checar e CI do workspace`; abrir PR.
 
 ---
