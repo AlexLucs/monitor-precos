@@ -12,31 +12,9 @@ const PORTA_UNICA: u16 = 47_613;
 const NOME_RUN: &str = "MonitorPrecos";
 pub const ARG_BANDEJA: &str = "--bandeja";
 
-/// Icone 32x32 (RGBA): circulo azul do Mateus com uma etiqueta de preco branca.
+/// Icone n x n (RGBA) para a janela e a bandeja.
 pub fn icone_rgba() -> (Vec<u8>, u32) {
-    const N: u32 = 32;
-    let mut v = Vec::with_capacity((N * N * 4) as usize);
-    for y in 0..N {
-        for x in 0..N {
-            let (fx, fy) = (x as f32 + 0.5 - 16.0, y as f32 + 0.5 - 16.0);
-            let dentro = fx * fx + fy * fy <= 15.5 * 15.5;
-            // etiqueta: losango girado 45 graus com furo
-            let (u, w) = ((fx + fy) * 0.707, (fy - fx) * 0.707);
-            let etiqueta = u.abs() < 9.0 && w.abs() < 5.5 && u > -9.0 + w.abs() * 0.0;
-            let ponta = u < -5.0 && u > -11.5 && w.abs() < 5.5 - (-5.0 - u);
-            let furo = (u - 4.5).powi(2) + w * w < 2.6;
-            let branco = (etiqueta || ponta) && !furo;
-            let px: [u8; 4] = if !dentro {
-                [0, 0, 0, 0]
-            } else if branco {
-                [255, 255, 255, 255]
-            } else {
-                [0x14, 0x47, 0xE6, 255]
-            };
-            v.extend_from_slice(&px);
-        }
-    }
-    (v, N)
+    (crate::icone::desenhar(64), 64)
 }
 
 /// Tenta ser a unica instancia. Some(listener) = somos a primeira; None = ja havia uma

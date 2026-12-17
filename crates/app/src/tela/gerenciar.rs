@@ -12,8 +12,8 @@ use mateus::http::Cliente;
 use nucleo::valores::{normalizar, reais};
 
 use super::formulario::{
-    AVISO_PADRAO, INTERVALO_PADRAO, ler_intervalo, ler_medida, ler_preco, nome_limpo,
-    texto_intervalo, texto_medida, texto_preco,
+    AVISO_PADRAO, INTERVALO_PADRAO, Tempo, UnidadeTempo, ler_medida, ler_preco, nome_limpo,
+    texto_intervalo, texto_medida, texto_preco, validar_intervalo,
 };
 use super::tema::{AZUL, Paleta, Tema, VERDE, VERMELHO, negrito};
 use super::{Aba, App, Msg};
@@ -65,7 +65,8 @@ struct Edicao {
     nome: String,
     medida: String,
     alvo: String,
-    intervalo: String,
+    /// None = usa o intervalo geral.
+    intervalo: Option<Tempo>,
     ativo: bool,
     foto: Option<String>,
     por_loja: Vec<(String, Option<i64>)>,
@@ -104,8 +105,8 @@ pub struct Gerenciar {
     so_nao_lidos: bool,
     // ajustes
     cep_salvo: Option<String>,
-    intervalo: String,
-    aviso: String,
+    intervalo: Tempo,
+    aviso: Tempo,
     erro_ajustes: Option<String>,
     pub fechar_bandeja: bool,
     avisos_ligados: bool,
@@ -267,8 +268,8 @@ impl App {
                 g.cep_salvo = d.ajustes.cep.clone();
                 if !g.carregado {
                     g.cep = d.ajustes.cep.unwrap_or_default();
-                    g.intervalo = texto_intervalo(d.ajustes.intervalo);
-                    g.aviso = texto_intervalo(d.ajustes.aviso);
+                    g.intervalo = Tempo::de_min(d.ajustes.intervalo);
+                    g.aviso = Tempo::de_min(d.ajustes.aviso);
                 }
                 g.fechar_bandeja = d.ajustes.fechar;
                 g.avisos_ligados = d.ajustes.avisos_ligados;
@@ -513,7 +514,7 @@ impl App {
                 nome: nome_limpo(&c.nome),
                 medida: c.medida.as_ref().map(texto_medida).unwrap_or_default(),
                 alvo: String::new(),
-                intervalo: String::new(),
+                intervalo: None,
                 ativo: true,
                 foto: c.foto,
                 por_loja: c.por_loja,
@@ -659,7 +660,7 @@ impl App {
                             .map(texto_medida)
                             .unwrap_or_default(),
                         alvo: g.produto.alvo.map(texto_preco).unwrap_or_default(),
-                        intervalo: g.intervalo_min.map(texto_intervalo).unwrap_or_default(),
+                        intervalo: g.intervalo_min.map(Tempo::de_min),
                         ativo: g.produto.ativo,
                         foto: None,
                         por_loja: vec![],
@@ -741,11 +742,18 @@ impl App {
                     );
                     ui.end_row();
                     ui.label("Intervalo");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut e.intervalo)
-                            .hint_text("vazio = o geral; ex.: 30 min, 2 h, 1 d")
-                            .desired_width(240.0),
-                    );
+                    ui.horizontal(|ui| {
+                        let mut proprio = e.intervalo.is_some();
+                        if ui.checkbox(&mut proprio, "próprio").changed() {
+                            e.intervalo = proprio.then(|| Tempo::de_min(INTERVALO_PADRAO));
+                        }
+                        match &mut e.intervalo {
+                            Some(t) => campo_tempo(ui, "iv_produto", t),
+                            None => {
+                                ui.label(RichText::new("usa o intervalo geral").color(p.fraco));
+                            }
+                        }
+                    });
                     ui.end_row();
                     ui.label("Ativo");
                     ui.checkbox(&mut e.ativo, "checar este produto");
@@ -804,11 +812,10 @@ impl App {
                 if nome.is_empty() {
                     return Err("o nome não pode ficar vazio".into());
                 }
-                let intervalo = if e.intervalo.trim().is_empty() {
-                    None
-                } else {
-                    Some(ler_intervalo(&e.intervalo)?)
-                };
+                let intervalo = e
+                    .intervalo
+                    .map(|t| validar_intervalo(t.minutos()))
+                    .transpose()?;
                 Ok((
                     ProdutoDb {
                         barcode: e.barcode.clone(),
@@ -1136,13 +1143,13 @@ impl App {
                 }
                 ui.end_row();
                 ui.label("Intervalo geral");
-                ui.add(egui::TextEdit::singleline(&mut self.ger.intervalo).desired_width(140.0));
+                campo_tempo(ui, "iv_geral", &mut self.ger.intervalo);
                 ui.label(
                     RichText::new("de 5 min a 30 dias; cada produto pode ter o seu").color(p.fraco),
                 );
                 ui.end_row();
                 ui.label("Tempo mínimo entre avisos");
-                ui.add(egui::TextEdit::singleline(&mut self.ger.aviso).desired_width(140.0));
+                campo_tempo(ui, "iv_avisos", &mut self.ger.aviso);
                 ui.label(
                     RichText::new("os avisos do Windows se juntam dentro deste tempo")
                         .color(p.fraco),
@@ -1221,14 +1228,17 @@ impl App {
             )
             .clicked()
         {
+            let av = self.ger.aviso.minutos();
             match (
-                ler_intervalo(&self.ger.intervalo),
-                ler_intervalo(&self.ger.aviso),
+                validar_intervalo(self.ger.intervalo.minutos()),
+                if (0..=1440).contains(&av) {
+                    Ok(av)
+                } else {
+                    Err("o tempo entre avisos vai de 0 a 1 dia".to_string())
+                },
             ) {
                 (Ok(iv), Ok(av)) => {
                     self.ger.erro_ajustes = None;
-                    self.ger.intervalo = texto_intervalo(iv);
-                    self.ger.aviso = texto_intervalo(av);
                     self.executar(ctx, move |b| {
                         b.gravar_meta(META_INTERVALO, &iv.to_string())?;
                         b.gravar_meta(META_AVISO, &av.to_string())?;
@@ -1239,6 +1249,32 @@ impl App {
             }
         }
     }
+}
+
+/// Campo de tempo: numero (arraste ou digite) + unidade (minutos, horas, dias).
+fn campo_tempo(ui: &mut egui::Ui, id: &str, t: &mut Tempo) {
+    ui.horizontal(|ui| {
+        let max = match t.unidade {
+            UnidadeTempo::Min => 59 * 24 * 30,
+            UnidadeTempo::H => 24 * 30,
+            UnidadeTempo::D => 30,
+        };
+        ui.add(
+            egui::DragValue::new(&mut t.valor)
+                .range(0..=max)
+                .speed(0.2)
+                .min_decimals(0)
+                .max_decimals(0),
+        );
+        egui::ComboBox::from_id_salt(id)
+            .width(90.0)
+            .selected_text(t.unidade.texto())
+            .show_ui(ui, |ui| {
+                for u in UnidadeTempo::TODAS {
+                    ui.selectable_value(&mut t.unidade, u, u.texto());
+                }
+            });
+    });
 }
 
 #[cfg(test)]

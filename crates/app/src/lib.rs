@@ -4,5 +4,6 @@ pub mod agenda;
 pub mod banco;
 pub mod checar;
 pub mod config;
+pub mod icone;
 pub mod sistema;
 pub mod tela;

@@ -58,6 +58,8 @@ fn linhas(
         .filter_map(|p| dias(&p.quando).map(|x| (x, p.menor.and_then(|m| valor(c, m, por_un)))))
         .collect();
     let fechar = |t: &mut Vec<[f64; 2]>, saida: &mut Vec<Line<'static>>, primeiro: bool| {
+        // pontos repetidos (segmento de tamanho zero) estragam o desenho da linha
+        t.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9);
         if t.len() >= 2 {
             let l = Line::new(
                 if primeiro {
@@ -101,10 +103,13 @@ fn linhas(
             }
         }
     }
-    if let Some((xa, va)) = anterior {
-        trecho.push([agora.max(xa), va]);
-    }
     fechar(&mut trecho, &mut saida, primeiro);
+    // da ultima checagem ate agora: tracejado (preco ainda nao confirmado)
+    if let Some((xa, va)) = anterior
+        && agora - xa > 1e-4
+    {
+        tracejados.push(vec![[xa, va], [agora, va]]);
+    }
     for t in tracejados {
         saida.push(
             Line::new(String::new(), PlotPoints::new(t))
@@ -159,6 +164,14 @@ pub fn grafico_produto(
         .collect();
     let menor = pontos.iter().min_by(|a, b| a.1.total_cmp(&b.1));
     let maior = pontos.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+    let x0 = pontos.iter().map(|p| p.0).fold(f64::MAX, f64::min);
+    let x1 = pontos
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::MIN, f64::max)
+        .max(agora);
+    // preco sempre igual: so um marcador
+    let maior = maior.filter(|m| menor.is_none_or(|n| (m.1 - n.1).abs() > 1e-9));
     let alvo = c.alvo.and_then(|a| valor(c, a, por_un));
     let cor_texto = p.texto;
     Plot::new(("historico", c.barcode.clone()))
@@ -200,7 +213,12 @@ pub fn grafico_produto(
                             .color(cor_texto)
                             .size(12.0),
                         )
-                        .anchor(egui::Align2::LEFT_BOTTOM),
+                        // perto da borda direita o rotulo vai para a esquerda do ponto
+                        .anchor(if *x > x0 + 0.75 * (x1 - x0) {
+                            egui::Align2::RIGHT_BOTTOM
+                        } else {
+                            egui::Align2::LEFT_BOTTOM
+                        }),
                     );
                 }
             }

@@ -366,6 +366,10 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
+                    // sem "crescer" ao passar o mouse (o texto parecia andar para a esquerda)
+                    let w = &mut ui.visuals_mut().widgets;
+                    w.hovered.expansion = 0.0;
+                    w.active.expansion = 0.0;
                     let avisos = if self.ger.nao_lidos > 0 {
                         format!("Avisos ({})", self.ger.nao_lidos)
                     } else {
