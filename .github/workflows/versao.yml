@@ -1,0 +1,56 @@
+# Publica uma versao: "Run workflow" com o numero (ex.: 0.6.0). Gera a Release com o
+# instalador e o .exe portatil.
+name: Versão
+
+on:
+  workflow_dispatch:
+    inputs:
+      versao:
+        description: "Número da versão (ex.: 0.6.0)"
+        required: true
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publicar:
+    runs-on: windows-2025
+    env:
+      CARGO_TERM_COLOR: always
+      VERSAO: ${{ inputs.versao }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Confere o número
+        run: |
+          [[ "$VERSAO" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "versão inválida: $VERSAO"; exit 1; }
+
+      - name: Rust estável
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Versão no Cargo.toml
+        run: sed -i -E "0,/^version = \".*\"/s//version = \"$VERSAO\"/" Cargo.toml
+
+      - run: cargo test --workspace
+      - run: cargo build --release -p app
+
+      - name: Instalador
+        run: |
+          choco install innosetup -y --no-progress
+          ./target/release/monitor-precos.exe --gravar-icone target/monitor-precos.ico
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" //DVersao=$VERSAO instalador/monitor-precos.iss
+          cp target/release/monitor-precos.exe "instalador/saida/monitor-precos-$VERSAO-portatil.exe"
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSAO" instalador/saida/*.exe \
+            --target "$GITHUB_SHA" --title "Monitor de Preços $VERSAO" \
+            --notes "Instalador: MonitorPrecos-Setup-$VERSAO.exe (por usuário, sem administrador). Portátil: monitor-precos-$VERSAO-portatil.exe (crie uma pasta dados ao lado para guardar os dados ali)."
