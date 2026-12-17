@@ -53,6 +53,26 @@ impl Cliente {
         }
     }
 
+    /// GET de um arquivo (ex.: foto) pela URL completa, ate `limite` bytes.
+    pub fn baixar(&self, url: &str, limite: u64, prazo: Duration) -> Result<Vec<u8>, String> {
+        let mut r = self
+            .agente
+            .get(url)
+            .config()
+            .timeout_global(Some(prazo))
+            .build()
+            .call()
+            .map_err(|e| format!("conexão: {e}"))?;
+        if r.status() != 200 {
+            return Err(format!("HTTP {}", r.status().as_u16()));
+        }
+        r.body_mut()
+            .with_config()
+            .limit(limite)
+            .read_to_vec()
+            .map_err(|e| format!("leitura: {e}"))
+    }
+
     /// GET/POST ate o prazo absoluto. Nunca entra em panico: todo problema vira `erro`.
     /// Uma conexao reaproveitada que o servidor fechou e trocada por outra, uma vez
     /// (as consultas so leem: repetir e seguro).
@@ -193,6 +213,28 @@ mod testes {
 
     fn prazo(s: u64) -> Instant {
         Instant::now() + Duration::from_secs(s)
+    }
+
+    #[test]
+    fn baixa_bytes_com_limite() {
+        let base = servidor_local(|caminho, _| R {
+            status: if caminho == "/f.jpg" { 200 } else { 404 },
+            corpo: b"0123456789".to_vec(),
+            atraso: Duration::ZERO,
+            fechar: false,
+        });
+        let c = Cliente::novo(&base);
+        let prazo = Duration::from_secs(5);
+        assert_eq!(
+            c.baixar(&format!("{base}/f.jpg"), 100, prazo).unwrap(),
+            b"0123456789"
+        );
+        assert!(c.baixar(&format!("{base}/f.jpg"), 4, prazo).is_err());
+        assert!(
+            c.baixar(&format!("{base}/x"), 100, prazo)
+                .unwrap_err()
+                .contains("404")
+        );
     }
 
     #[test]
