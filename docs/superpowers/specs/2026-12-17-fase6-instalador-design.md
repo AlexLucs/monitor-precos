@@ -1,9 +1,9 @@
 # Fase 6: instalador e versões — desenho
 
-**Data:** 17/12/2026 · **Situação:** aguardando aprovação do Leon.
+**Data:** 17/12/2026 · **Situação:** aguardando aprovação do usuário.
 
 ## Por quê
-Até aqui o app é um .exe solto que o Leon compila. Para usar no dia a dia (e passar para
+Até aqui o app é um .exe solto que o usuário compila. Para usar no dia a dia (e passar para
 outras pessoas) falta instalar com um clique, ter atalho no Iniciar, notificações com o
 nome e o ícone do app (hoje aparecem como "Windows PowerShell") e versões prontas para
 baixar, sem precisar do Rust.

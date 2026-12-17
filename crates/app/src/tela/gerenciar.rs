@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::atualizacao::{META_PROCURAR, Novidade};
 use dados::{AvisoDb, Banco, LojaDb, LojaGerenciar, ProdutoDb, ProdutoGerenciar};
 use eframe::egui::{self, Color32, RichText};
 use mateus::candidatos::{Busca, Candidato, buscar_candidatos};
@@ -41,6 +42,7 @@ pub struct Ajustes {
     pub fechar: bool,
     pub avisos_ligados: bool,
     pub inicio_configurado: bool,
+    pub procurar: bool,
 }
 
 pub struct Dados {
@@ -56,6 +58,10 @@ pub enum MsgG {
     Busca(u64, Busca),
     LojasApi(Result<(Vec<LojaGerenciar>, Vec<String>), String>),
     Feito(Result<String, String>),
+    /// Resultado da procura (true = pedida pela pessoa, mostra "ja esta na ultima").
+    Atualizacao(Result<Option<Novidade>, String>, bool),
+    /// Download/troca terminou: Ok = sair para a versao nova abrir.
+    Aplicada(Result<(), String>),
 }
 
 /// Formulario de produto (novo, vindo de um candidato, ou edicao).
@@ -114,6 +120,11 @@ pub struct Gerenciar {
     visto: (i64, i64),
     mudou_em: f64,
     msg_em: Option<f64>,
+    pub novidade: Option<Novidade>,
+    procurando: bool,
+    atualizando: bool,
+    procurar_auto: bool,
+    procura_iniciada: bool,
     avisos_ligados: bool,
     inicia_windows: bool,
     // operacoes
@@ -145,6 +156,7 @@ fn ler_dados(banco: &Path) -> Result<Dados, String> {
             fechar: b.meta(META_FECHAR)?.as_deref() != Some("0"),
             avisos_ligados: b.meta(META_AVISOS_LIGADOS)?.as_deref() != Some("0"),
             inicio_configurado: b.meta(META_INICIO)?.is_some(),
+            procurar: b.meta(META_PROCURAR)?.as_deref() != Some("0"),
         },
     })
 }
@@ -280,6 +292,7 @@ impl App {
                     g.visto = g.salvo;
                 }
                 g.fechar_bandeja = d.ajustes.fechar;
+                g.procurar_auto = d.ajustes.procurar;
                 g.avisos_ligados = d.ajustes.avisos_ligados;
                 if !g.carregado {
                     // padrao: iniciar com o Windows ligado, aplicado so na primeira vez
@@ -293,6 +306,22 @@ impl App {
                         });
                     }
                     self.ger.inicia_windows = crate::sistema::inicia_com_windows();
+                }
+                if !self.ger.procura_iniciada {
+                    self.ger.procura_iniciada = true;
+                    if d.ajustes.procurar {
+                        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+                        std::thread::spawn(move || {
+                            loop {
+                                let r = crate::atualizacao::procurar();
+                                if tx.send(Msg::Ger(MsgG::Atualizacao(r, false))).is_err() {
+                                    return;
+                                }
+                                ctx.request_repaint();
+                                std::thread::sleep(std::time::Duration::from_secs(24 * 3600));
+                            }
+                        });
+                    }
                 }
                 let g = &mut self.ger;
                 g.carregado = true;
@@ -326,6 +355,40 @@ impl App {
                         )));
                     }
                     Err(e) => g.msg = Some(Err(e)),
+                }
+            }
+            MsgG::Atualizacao(r, pedida) => {
+                g.procurando = false;
+                match r {
+                    Ok(Some(n)) => {
+                        // avisa no Windows uma vez por versao nova
+                        let avisar = g.novidade.as_ref().map(|a| &a.versao) != Some(&n.versao);
+                        if avisar && !pedida {
+                            crate::sistema::notificar(
+                                "Atualização disponível",
+                                &format!(
+                                    "Monitor de Preços {} — abra Ajustes para atualizar",
+                                    n.versao
+                                ),
+                                || {},
+                            );
+                        }
+                        g.novidade = Some(n);
+                    }
+                    Ok(None) if pedida => {
+                        g.msg = Some(Ok("você já está na versão mais nova".into()));
+                        g.msg_em = None;
+                    }
+                    Ok(None) => {}
+                    Err(e) if pedida => g.msg = Some(Err(format!("não consegui procurar: {e}"))),
+                    Err(_) => {}
+                }
+            }
+            MsgG::Aplicada(r) => {
+                g.atualizando = false;
+                match r {
+                    Ok(()) => std::process::exit(0),
+                    Err(e) => g.msg = Some(Err(format!("atualização falhou: {e}"))),
                 }
             }
             MsgG::Feito(r) => {
@@ -1310,6 +1373,76 @@ impl App {
                     }
                 ));
                 ui.end_row();
+                ui.label("Atualizações");
+                ui.horizontal(|ui| {
+                    if ui
+                        .checkbox(
+                            &mut self.ger.procurar_auto,
+                            "procurar sozinho (1 vez por dia)",
+                        )
+                        .changed()
+                    {
+                        let v = if self.ger.procurar_auto { "1" } else { "0" };
+                        self.executar(ui.ctx(), move |b| {
+                            b.gravar_meta(META_PROCURAR, v)
+                                .map(|_| "ajustes salvos".to_string())
+                        });
+                    }
+                    let pode = !self.ger.procurando && !self.ger.atualizando;
+                    if ui
+                        .add_enabled(pode, egui::Button::new("Procurar agora"))
+                        .clicked()
+                    {
+                        self.ger.procurando = true;
+                        let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+                        std::thread::spawn(move || {
+                            let r = crate::atualizacao::procurar();
+                            let _ = tx.send(Msg::Ger(MsgG::Atualizacao(r, true)));
+                            ctx.request_repaint();
+                        });
+                    }
+                    if self.ger.procurando {
+                        ui.spinner();
+                    }
+                });
+                ui.end_row();
+                if let Some(n) = self.ger.novidade.clone() {
+                    ui.label("");
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Versão {} disponível", n.versao))
+                                .strong()
+                                .color(VERDE),
+                        );
+                        if !n.pagina.is_empty() {
+                            ui.hyperlink_to("ver novidades", &n.pagina);
+                        }
+                        let pode = !self.ger.atualizando;
+                        if ui
+                            .add_enabled(
+                                pode,
+                                egui::Button::new(
+                                    RichText::new("Atualizar agora").color(Color32::WHITE),
+                                )
+                                .fill(AZUL),
+                            )
+                            .clicked()
+                        {
+                            self.ger.atualizando = true;
+                            let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+                            std::thread::spawn(move || {
+                                let r = crate::atualizacao::aplicar(&n);
+                                let _ = tx.send(Msg::Ger(MsgG::Aplicada(r)));
+                                ctx.request_repaint();
+                            });
+                        }
+                        if self.ger.atualizando {
+                            ui.spinner();
+                            ui.label(RichText::new("baixando…").color(p.fraco));
+                        }
+                    });
+                    ui.end_row();
+                }
                 ui.label("Pasta dos dados");
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(pasta.display().to_string()).color(p.fraco));

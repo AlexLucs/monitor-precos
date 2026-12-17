@@ -334,6 +334,18 @@ impl App {
                                 .size(13.0),
                         );
                     }
+                    if let Some(n) = &self.ger.novidade {
+                        ui.add_space(8.0);
+                        let b = egui::Button::new(
+                            RichText::new(format!("Versão {} disponível", n.versao))
+                                .color(Color32::WHITE)
+                                .size(13.0),
+                        )
+                        .fill(tema::VERDE);
+                        if ui.add(b).clicked() {
+                            self.aba = Aba::Ajustes;
+                        }
+                    }
                     ui.add_space(12.0);
                     let botao = 150.0;
                     let largura = (ui.available_width() - botao - 24.0).max(120.0);

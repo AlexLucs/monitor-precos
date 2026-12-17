@@ -1,12 +1,12 @@
 # Fase 3: janela do app (ver) — desenho
 
-**Data:** 16/12/2026 · **Situação:** aguardando aprovação do Leon.
+**Data:** 16/12/2026 · **Situação:** aguardando aprovação do usuário.
 
 ## Por quê
-Leon quer o app "mais bonito" e veloz. A fase 3 abre a janela egui sobre o banco da fase 2,
+o usuário quer o app "mais bonito" e veloz. A fase 3 abre a janela egui sobre o banco da fase 2,
 só para **ver**; gerenciar (Produtos, Lojas, Avisos, Ajustes) é a fase 4.
 
-## Decisões do Leon
+## Decisões do usuário
 - Visual com base no site do Mateus: azul `#1447E6` no topo, barra `#193CB8`, texto `#1D293D`,
   fundo `#F3F4F6`, cartões brancos arredondados, selo verde `#00A63E` "% OFF", faixa laranja
   `#FF5A1F` de campanha, fonte Work Sans (OFL, embutida). Sem logotipo nem nome do Mateus.
@@ -35,7 +35,7 @@ Cadastro/edição de produtos e lojas, lista de avisos, ajustes, bandeja, agenda
 Windows (fases 4–5). `--checar`, `--importar` e `--resumo` continuam funcionando.
 
 ## Abordagens
-- **egui/eframe** (decidido na fase 0; 120 ms no PC do Leon) com egui_plot para gráficos.
+- **egui/eframe** (decidido na fase 0; 120 ms no PC do usuário) com egui_plot para gráficos.
 - Alternativas (webview, Slint) descartadas na fase 0.
 
 ## Deixado para quem implementa
