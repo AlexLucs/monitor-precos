@@ -117,6 +117,99 @@ fn posicao(h: &HoverPosition<'_>) -> egui_plot::PlotPoint {
     }
 }
 
+/// Ponto que pode ser marcado com clique: (x, y, rotulo).
+type Alvo = (f64, f64, String);
+
+fn data_hora(q: &str) -> String {
+    match (q.get(..4), q.get(5..7), q.get(8..10), q.get(11..16)) {
+        (Some(a), Some(m), Some(d), Some(h)) => format!("{d}/{m}/{a} {h}"),
+        _ => q.to_string(),
+    }
+}
+
+/// Ponto mais proximo do clique, se estiver a ate `raio` pixels.
+pub fn mais_perto(
+    alvos: &[Alvo],
+    clique: egui::Pos2,
+    tela: impl Fn(f64, f64) -> egui::Pos2,
+    raio: f32,
+) -> Option<usize> {
+    alvos
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (i, tela(a.0, a.1).distance(clique)))
+        .filter(|(_, d)| *d <= raio)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
+/// Desenha o ponto marcado (guardado na memoria da tela) dentro do grafico.
+fn desenhar_marcado(pl: &mut egui_plot::PlotUi<'_>, id: egui::Id, cor_texto: Color32) {
+    let marcado: Option<Alvo> = pl.ctx().data(|d| d.get_temp(id));
+    if let Some((x, y, t)) = marcado {
+        // perto do topo o rotulo vai para baixo do ponto; perto das bordas, para dentro
+        let b = pl.plot_bounds();
+        let (y0, y1) = (b.min()[1], b.max()[1]);
+        let (x0, x1) = (b.min()[0], b.max()[0]);
+        let v = if y > y0 + 0.8 * (y1 - y0) {
+            egui::Align::TOP
+        } else {
+            egui::Align::BOTTOM
+        };
+        let h = if x > x0 + 0.85 * (x1 - x0) {
+            egui::Align::RIGHT
+        } else if x < x0 + 0.15 * (x1 - x0) {
+            egui::Align::LEFT
+        } else {
+            egui::Align::Center
+        };
+        pl.points(
+            Points::new(String::new(), vec![[x, y]])
+                .radius(6.0)
+                .color(cor_texto),
+        );
+        pl.text(
+            Text::new(
+                String::new(),
+                [x, y].into(),
+                RichText::new(format!("  {t}  "))
+                    .color(cor_texto)
+                    .size(13.0)
+                    .strong(),
+            )
+            .anchor(egui::Align2([h, v])),
+        );
+    }
+}
+
+/// Depois do grafico: clique perto de um ponto marca; longe desmarca.
+fn tratar_clique(r: &egui_plot::PlotResponse<()>, id: egui::Id, alvos: &[Alvo]) {
+    if !r.response.clicked() {
+        return;
+    }
+    let Some(pos) = r.response.interact_pointer_pos() else {
+        return;
+    };
+    let t = &r.transform;
+    let i = mais_perto(
+        alvos,
+        pos,
+        |x, y| t.position_from_point(&egui_plot::PlotPoint::new(x, y)),
+        14.0,
+    );
+    r.response.ctx.data_mut(|d| match i {
+        Some(i) => {
+            d.insert_temp(id, alvos[i].clone());
+        }
+        None => d.remove::<Alvo>(id),
+    });
+}
+
+/// Grade quase invisivel.
+fn cor_grade(ui: &egui::Ui) -> Color32 {
+    ui.visuals().text_color().gamma_multiply(0.12)
+}
+
 fn agora_dias() -> f64 {
     dias(&chrono::Local::now().format("%Y-%m-%dT%H:%M").to_string()).unwrap_or(0.0)
 }
@@ -155,7 +248,24 @@ pub fn grafico_produto(
     let maior = maior.filter(|m| menor.is_none_or(|n| (m.1 - n.1).abs() > 1e-9));
     let alvo = c.alvo.and_then(|a| valor(c, a, por_un));
     let cor_texto = p.texto;
-    Plot::new(("historico", c.barcode.clone()))
+    let id = egui::Id::unique(("marcado", c.barcode.as_str(), por_un));
+    let alvos: Vec<Alvo> = pontos
+        .iter()
+        .map(|(x, v, s)| {
+            (
+                *x,
+                *v,
+                format!(
+                    "R$ {} · {}",
+                    reais((*v * 100.0).round() as i64),
+                    data_hora(&s.quando)
+                ),
+            )
+        })
+        .collect();
+    let grade = cor_grade(ui);
+    let r = Plot::new(("historico", c.barcode.clone()))
+        .grid_color(grade)
         .height(ui.available_height().clamp(220.0, 340.0))
         .x_axis_formatter(|m, _| eixo_data(m.value))
         .y_axis_formatter(move |m, _| format!("{:.2}", m.value).replace('.', ","))
@@ -175,8 +285,12 @@ pub fn grafico_produto(
                         .style(LineStyle::dashed_dense()),
                 );
             }
+            let marcado_x = pl.ctx().data(|d| d.get_temp::<Alvo>(id)).map(|a| a.0);
             for (ponto, cor, txt) in [(menor, VERDE, "menor"), (maior, VERMELHO, "maior")] {
                 if let Some((x, v, s)) = ponto {
+                    if marcado_x == Some(*x) {
+                        continue;
+                    }
                     pl.points(
                         Points::new(String::new(), vec![[*x, *v]])
                             .radius(4.0)
@@ -203,12 +317,37 @@ pub fn grafico_produto(
                     );
                 }
             }
+            desenhar_marcado(pl, id, cor_texto);
         });
+    tratar_clique(&r, id, &alvos);
 }
 
 pub fn grafico_comparar(ui: &mut egui::Ui, itens: &[(&Cartao, &[PontoSerie])]) {
     let agora = agora_dias();
-    Plot::new("comparar")
+    let id = egui::Id::unique("marcado_comparar");
+    let alvos: Vec<Alvo> = itens
+        .iter()
+        .flat_map(|(c, s)| {
+            s.iter().filter_map(move |p| {
+                let x = dias(&p.quando)?;
+                let v = valor(c, p.menor?, true)?;
+                Some((
+                    x,
+                    v,
+                    format!(
+                        "{} · R$ {} · {}",
+                        c.nome,
+                        reais((v * 100.0).round() as i64),
+                        data_hora(&p.quando)
+                    ),
+                ))
+            })
+        })
+        .collect();
+    let cor_texto = ui.visuals().strong_text_color();
+    let grade = cor_grade(ui);
+    let r = Plot::new("comparar")
+        .grid_color(grade)
         .legend(Legend::default())
         .x_axis_formatter(|m, _| eixo_data(m.value))
         .y_axis_formatter(|m, _| format!("{:.2}", m.value).replace('.', ","))
@@ -227,7 +366,9 @@ pub fn grafico_comparar(ui: &mut egui::Ui, itens: &[(&Cartao, &[PontoSerie])]) {
                     pl.line(l);
                 }
             }
+            desenhar_marcado(pl, id, cor_texto);
         });
+    tratar_clique(&r, id, &alvos);
 }
 
 pub fn tabela(ui: &mut egui::Ui, c: &Cartao, serie: &[PontoSerie], p: &Paleta) {
@@ -276,6 +417,21 @@ pub fn series_de<'a>(
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn clique_marca_so_o_ponto_mais_perto() {
+        let alvos: Vec<Alvo> = vec![(0.0, 0.0, "a".into()), (10.0, 0.0, "b".into())];
+        let tela = |x: f64, y: f64| egui::pos2(x as f32 * 10.0, y as f32);
+        assert_eq!(
+            mais_perto(&alvos, egui::pos2(95.0, 3.0), tela, 14.0),
+            Some(1)
+        );
+        assert_eq!(
+            mais_perto(&alvos, egui::pos2(4.0, 0.0), tela, 14.0),
+            Some(0)
+        );
+        assert_eq!(mais_perto(&alvos, egui::pos2(50.0, 0.0), tela, 14.0), None);
+    }
 
     #[test]
     fn degraus_em_90_graus_e_tracejado_so_com_24h() {
