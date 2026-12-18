@@ -60,7 +60,7 @@ pub struct Janela(pub isize);
 mod win {
     use super::{ARG_BANDEJA, Janela, NOME_RUN};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SetForegroundWindow, ShowWindow,
     };
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
@@ -78,10 +78,15 @@ mod win {
     pub fn mostrar(j: Janela) {
         if j.0 != 0 {
             let h = j.0 as *mut core::ffi::c_void;
+            let max = super::MAXIMIZAR_AO_MOSTRAR.swap(false, std::sync::atomic::Ordering::SeqCst);
             // SAFETY: HWND da nossa propria janela, valido enquanto o app roda
             unsafe {
-                ShowWindow(h, SW_SHOW);
-                ShowWindow(h, SW_RESTORE);
+                if max {
+                    ShowWindow(h, SW_SHOWMAXIMIZED);
+                } else {
+                    ShowWindow(h, SW_SHOW);
+                    ShowWindow(h, SW_RESTORE);
+                }
                 SetForegroundWindow(h);
             }
         }
@@ -127,6 +132,13 @@ mod win {
 
     pub fn abrir_pasta(p: &std::path::Path) {
         let _ = std::process::Command::new("explorer").arg(p).spawn();
+    }
+
+    /// Abre um endereco no navegador padrao.
+    pub fn abrir_url(u: &str) {
+        let _ = std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", u])
+            .spawn();
     }
 
     fn largo(t: &str) -> Vec<u16> {
@@ -213,11 +225,17 @@ mod win {
         !unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONULL) }.is_null()
     }
 
+    /// Ligado de verdade: a chave existe e aponta para este .exe.
     pub fn inicia_com_windows() -> bool {
-        RegKey::predef(HKEY_CURRENT_USER)
+        let v = RegKey::predef(HKEY_CURRENT_USER)
             .open_subkey_with_flags(RUN, KEY_READ)
-            .and_then(|k| k.get_value::<String, _>(NOME_RUN))
-            .is_ok()
+            .and_then(|k| k.get_value::<String, _>(NOME_RUN));
+        match (v, std::env::current_exe()) {
+            (Ok(v), Ok(exe)) => v
+                .to_lowercase()
+                .contains(&exe.display().to_string().to_lowercase()),
+            _ => false,
+        }
     }
 
     pub fn definir_inicio(ligado: bool) -> Result<(), String> {
@@ -271,14 +289,30 @@ mod win {
     pub fn abrir_pasta(p: &std::path::Path) {
         let _ = std::process::Command::new("xdg-open").arg(p).spawn();
     }
+    pub fn abrir_url(u: &str) {
+        let _ = std::process::Command::new("xdg-open").arg(u).spawn();
+    }
     pub fn definir_inicio(_: bool) -> Result<(), String> {
         Err("só no Windows".into())
     }
 }
 
+/// Avisos pausados ate (unix); 0 = ligados; i64::MAX = ate religar.
+pub static PAUSA_ATE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+pub fn pausado(agora: i64) -> bool {
+    let p = PAUSA_ATE.load(std::sync::atomic::Ordering::SeqCst);
+    p > 0 && agora < p
+}
+
+/// Iniciou na bandeja com a janela maximizada: maximiza so quando for mostrada
+/// (maximizar uma janela escondida faz ela aparecer).
+pub static MAXIMIZAR_AO_MOSTRAR: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub use win::{
-    abrir_pasta, cabe_na_tela, definir_identidade, definir_inicio, escolher_arquivo, esconder,
-    inicia_com_windows, janela, mostrar, notificar,
+    abrir_pasta, abrir_url, cabe_na_tela, definir_identidade, definir_inicio, escolher_arquivo,
+    esconder, inicia_com_windows, janela, mostrar, notificar,
 };
 
 /// Pasta Downloads do usuario (sugestao para exportar).
@@ -292,6 +326,7 @@ pub fn pasta_downloads() -> Option<std::path::PathBuf> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemBandeja {
     Abrir,
+    Checar,
     Pausar(Option<i64>),
     Ligar,
     Sair,
@@ -310,6 +345,7 @@ pub const PAUSAS: [(Option<i64>, &str); 5] = [
 pub fn id_item(i: ItemBandeja) -> String {
     match i {
         ItemBandeja::Abrir => "abrir".into(),
+        ItemBandeja::Checar => "checar".into(),
         ItemBandeja::Pausar(Some(h)) => format!("pausar:{h}"),
         ItemBandeja::Pausar(None) => "pausar:sempre".into(),
         ItemBandeja::Ligar => "ligar".into(),
@@ -320,6 +356,7 @@ pub fn id_item(i: ItemBandeja) -> String {
 pub fn item_do_id(id: &str) -> Option<ItemBandeja> {
     Some(match id {
         "abrir" => ItemBandeja::Abrir,
+        "checar" => ItemBandeja::Checar,
         "ligar" => ItemBandeja::Ligar,
         "sair" => ItemBandeja::Sair,
         "pausar:sempre" => ItemBandeja::Pausar(None),
@@ -333,10 +370,41 @@ pub struct Bandeja {
 }
 
 #[cfg(windows)]
+thread_local! {
+    /// O icone e o estado do menu montado (pausado ou nao), na thread da janela.
+    static ICONE: std::cell::RefCell<Option<(tray_icon::TrayIcon, bool)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Remonta o menu se o estado da pausa mudou. Chamado na thread da janela, inclusive
+/// quando o mouse passa sobre o icone (a janela escondida nao redesenha).
+#[cfg(windows)]
+fn atualizar_menu() {
+    let p = pausado(chrono::Local::now().timestamp());
+    ICONE.with(|c| {
+        if let Some((icone, montado)) = c.borrow_mut().as_mut()
+            && *montado != p
+            && let Ok(m) = montar_menu(p)
+        {
+            icone.set_menu(Some(Box::new(m)));
+            *montado = p;
+        }
+    });
+}
+
+#[cfg(windows)]
 fn montar_menu(pausado: bool) -> Result<tray_icon::menu::Menu, String> {
     use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
     let e = |e: tray_icon::menu::Error| e.to_string();
     let menu = Menu::new();
+    for (i, t) in [
+        (ItemBandeja::Abrir, "Abrir"),
+        (ItemBandeja::Checar, "Checar agora"),
+    ] {
+        menu.append(&MenuItem::with_id(id_item(i), t, true, None))
+            .map_err(e)?;
+    }
+    menu.append(&PredefinedMenuItem::separator()).map_err(e)?;
     if pausado {
         let i = ItemBandeja::Ligar;
         menu.append(&MenuItem::with_id(id_item(i), "Ligar avisos", true, None))
@@ -384,16 +452,24 @@ impl Bandeja {
                 ao_item(i);
             }
         })));
-        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-            if let TrayIconEvent::Click {
+        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| match e {
+            TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            } = e
-            {
-                a2(ItemBandeja::Abrir);
-            }
+            } => a2(ItemBandeja::Abrir),
+            // antes do clique direito (que abre o menu) o mouse entra e anda sobre o icone
+            TrayIconEvent::Enter { .. }
+            | TrayIconEvent::Move { .. }
+            | TrayIconEvent::Click {
+                button: MouseButton::Right,
+                button_state: MouseButtonState::Down,
+                ..
+            } => atualizar_menu(),
+            _ => {}
         }));
+        ICONE.with(|c| *c.borrow_mut() = Some((icone.clone(), false)));
+        atualizar_menu();
         Ok(Bandeja { icone })
     }
 
@@ -401,11 +477,9 @@ impl Bandeja {
         let _ = self.icone.set_tooltip(Some(t));
     }
 
-    /// Troca o menu: pausado mostra "Ligar avisos"; senao, o submenu de pausa.
-    pub fn pausado(&self, sim: bool) {
-        if let Ok(m) = montar_menu(sim) {
-            self.icone.set_menu(Some(Box::new(m)));
-        }
+    /// Troca o menu conforme a pausa: "Ligar avisos" ou o submenu de pausa.
+    pub fn atualizar(&self) {
+        atualizar_menu();
     }
 }
 
@@ -418,7 +492,7 @@ impl Bandeja {
         Err("bandeja só no Windows".into())
     }
     pub fn dica(&self, _: &str) {}
-    pub fn pausado(&self, _: bool) {}
+    pub fn atualizar(&self) {}
 }
 
 #[cfg(test)]
@@ -427,7 +501,12 @@ mod testes {
 
     #[test]
     fn ids_do_menu_vao_e_voltam() {
-        let mut todos = vec![ItemBandeja::Abrir, ItemBandeja::Ligar, ItemBandeja::Sair];
+        let mut todos = vec![
+            ItemBandeja::Abrir,
+            ItemBandeja::Checar,
+            ItemBandeja::Ligar,
+            ItemBandeja::Sair,
+        ];
         todos.extend(PAUSAS.iter().map(|(h, _)| ItemBandeja::Pausar(*h)));
         for i in todos {
             assert_eq!(item_do_id(&id_item(i)), Some(i));

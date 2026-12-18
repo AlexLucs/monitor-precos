@@ -1,5 +1,6 @@
 # Publica uma versao: "Run workflow" com o numero (ex.: 0.6.0). Gera a Release com o
-# instalador e o .exe portatil.
+# instalador, o .exe portatil, o SHA-256 e o changelog desde a versao anterior.
+# Publica o que esta na main: junte os PRs antes.
 name: Versão
 
 on:
@@ -24,6 +25,8 @@ jobs:
       VERSAO: ${{ inputs.versao }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # historico e tags para o changelog
 
       - name: Confere o número
         run: |
@@ -53,15 +56,49 @@ jobs:
           sha256sum *.exe > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Changelog
+        run: |
+          ANTERIOR=$(git tag --list 'v*' --sort=-v:refname | grep -vx "v$VERSAO" | head -1 || true)
+          {
+            echo "## Mudanças"
+            echo
+            if [ -n "$ANTERIOR" ]; then
+              FAIXA="refs/tags/$ANTERIOR..HEAD"
+            else
+              FAIXA="HEAD"
+            fi
+            # PRs juntados (titulo do PR) e commits diretos, sem os de merge
+            git log --first-parent --merges --pretty='%b' $FAIXA | sed '/^$/d' | sed 's/^/- /' > prs.txt || true
+            git log --no-merges --pretty='- %s' $FAIXA > commits.txt || true
+            if [ -s prs.txt ]; then
+              cat prs.txt
+              echo
+              echo "<details><summary>Todos os commits</summary>"
+              echo
+              cat commits.txt
+              echo
+              echo "</details>"
+            elif [ -s commits.txt ]; then
+              cat commits.txt
+            else
+              echo "- Sem mudanças no código desde $ANTERIOR."
+            fi
+            echo
+            [ -n "$ANTERIOR" ] && echo "Comparação: https://github.com/${{ github.repository }}/compare/$ANTERIOR...v$VERSAO" && echo
+            echo "## Arquivos"
+            echo
+            echo "- Instalador: MonitorPrecos-Setup-$VERSAO.exe (por usuário, sem administrador)."
+            echo "- Portátil: monitor-precos-$VERSAO-portatil.exe (crie uma pasta dados ao lado para guardar os dados ali)."
+            echo
+            echo "SHA-256:"
+            echo
+            sed 's/^/    /' instalador/saida/SHA256SUMS.txt
+          } > notas.md
+          cat notas.md
+
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          SOMAS=$(sed 's/^/    /' instalador/saida/SHA256SUMS.txt)
           gh release create "v$VERSAO" instalador/saida/*.exe instalador/saida/SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --title "Monitor de Preços $VERSAO" \
-            --notes "Instalador: MonitorPrecos-Setup-$VERSAO.exe (por usuário, sem administrador). Portátil: monitor-precos-$VERSAO-portatil.exe (crie uma pasta dados ao lado para guardar os dados ali).
-
-          SHA-256:
-
-          $SOMAS"
+            --target "$GITHUB_SHA" --title "Monitor de Preços $VERSAO" --notes-file notas.md

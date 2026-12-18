@@ -1204,6 +1204,43 @@ impl App {
 
     // ---------------------------------------------------------------- ajustes
 
+    /// Estado da pausa (a mesma da bandeja) e como pausar ou religar.
+    fn linha_pausa(&mut self, ui: &mut egui::Ui) {
+        let agora = chrono::Local::now().timestamp();
+        let ate = crate::sistema::PAUSA_ATE.load(std::sync::atomic::Ordering::SeqCst);
+        let pausado = crate::sistema::pausado(agora);
+        let mut novo: Option<i64> = None;
+        ui.horizontal(|ui| {
+            if pausado {
+                ui.label(
+                    RichText::new(format!("avisos {}", crate::agenda::texto_pausa(ate)))
+                        .color(super::tema::LARANJA),
+                );
+                if ui.button("Ligar avisos").clicked() {
+                    novo = Some(0);
+                }
+                if ate != i64::MAX {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs(30));
+                }
+            } else {
+                ui.label("pausar por");
+                for (h, t) in crate::sistema::PAUSAS {
+                    if ui.small_button(t).clicked() {
+                        novo = Some(h.map_or(i64::MAX, |h| agora + h * 3600));
+                    }
+                }
+            }
+        });
+        if let Some(n) = novo {
+            crate::agenda::definir_pausa(&self.banco, n);
+            self.pausado_ate = n;
+            if let Some(b) = &self.bandeja {
+                b.atualizar();
+            }
+        }
+    }
+
     /// Escolha do alerta sonoro: desligado, beep do Windows ou um arquivo.
     fn linha_som(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         use crate::som::{EXTENSOES, META_SOM, Som};
@@ -1344,21 +1381,40 @@ impl App {
                 );
                 ui.end_row();
                 ui.label("Iniciar com o Windows");
+                // confere o registro sempre: pode ter mudado fora do app
+                self.ger.inicia_windows = crate::sistema::inicia_com_windows();
+                let mut quer = self.ger.inicia_windows;
                 if ui
                     .add_enabled(
                         cfg!(windows),
-                        egui::Checkbox::new(
-                            &mut self.ger.inicia_windows,
-                            "abrir na bandeja ao ligar o PC",
-                        ),
+                        egui::Checkbox::new(&mut quer, "abrir na bandeja ao ligar o PC"),
                     )
                     .changed()
                 {
-                    if let Err(e) = crate::sistema::definir_inicio(self.ger.inicia_windows) {
-                        self.ger.erro_ajustes = Some(e);
-                    }
-                    self.ger.inicia_windows = crate::sistema::inicia_com_windows();
+                    let r = crate::sistema::definir_inicio(quer);
+                    let agora = crate::sistema::inicia_com_windows();
+                    self.ger.inicia_windows = agora;
+                    crate::registro::ajuste("iniciar_com_windows", if agora { "1" } else { "0" });
+                    self.ger.msg = Some(match (r, agora == quer) {
+                        (Err(e), _) => Err(format!("Iniciar com o Windows: {e}")),
+                        (Ok(()), false) => {
+                            Err("Iniciar com o Windows: o registro não aceitou a mudança"
+                                .to_string())
+                        }
+                        (Ok(()), true) => Ok(if agora {
+                            "vai iniciar com o Windows".to_string()
+                        } else {
+                            "não vai mais iniciar com o Windows".to_string()
+                        }),
+                    });
+                    self.ger.msg_em = None;
                 }
+                ui.label(
+                    RichText::new("conferido no registro do Windows a cada vez").color(p.fraco),
+                );
+                ui.end_row();
+                ui.label("Pausa dos avisos");
+                self.linha_pausa(ui);
                 ui.label("");
                 ui.end_row();
                 ui.label("Alerta sonoro");
@@ -1523,8 +1579,10 @@ impl App {
                                 .strong()
                                 .color(VERDE),
                         );
-                        if !n.pagina.is_empty() {
-                            ui.hyperlink_to("ver novidades", &n.pagina);
+                        if !n.pagina.is_empty()
+                            && ui.link("ver novidades").on_hover_text(&n.pagina).clicked()
+                        {
+                            crate::sistema::abrir_url(&n.pagina);
                         }
                         let pode = !self.ger.atualizando;
                         if ui

@@ -58,28 +58,52 @@ pub fn tocar(s: &Som) {
     });
 }
 
+/// Sons de alerta que vem com o Windows (o primeiro que existir).
+#[cfg_attr(not(windows), allow(dead_code))]
+const SONS_WINDOWS: [&str; 3] = [
+    "Windows Exclamation.wav",
+    "Windows Notify System Generic.wav",
+    "Windows Background.wav",
+];
+
+#[cfg(windows)]
+fn tocar_arquivo(p: &std::path::Path) -> Result<(), String> {
+    let arq = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let saida = rodio::DeviceSinkBuilder::open_default_sink()
+        .map_err(|e| format!("saída de áudio: {e}"))?;
+    let tocador = rodio::play(saida.mixer(), std::io::BufReader::new(arq))
+        .map_err(|e| format!("{}: {e}", p.display()))?;
+    tocador.sleep_until_end();
+    Ok(())
+}
+
 #[cfg(windows)]
 fn tocar_agora(s: &Som) -> Result<(), String> {
-    use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
-    use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONEXCLAMATION;
     match s {
         Som::Desligado => Ok(()),
         Som::Beep => {
+            // o MessageBeep fica mudo quando o esquema de sons do Windows nao tem o
+            // "Exclamacao"; o arquivo de C:\Windows\Media toca sempre
+            let pasta = std::env::var_os("WINDIR")
+                .map(|w| std::path::PathBuf::from(w).join("Media"))
+                .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\Media"));
+            if let Some(a) = SONS_WINDOWS
+                .iter()
+                .map(|n| pasta.join(n))
+                .find(|a| a.exists())
+                && tocar_arquivo(&a).is_ok()
+            {
+                return Ok(());
+            }
+            use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
+            use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONEXCLAMATION;
             // SAFETY: chamada simples do Win32, sem ponteiros
             unsafe {
                 MessageBeep(MB_ICONEXCLAMATION);
             }
             Ok(())
         }
-        Som::Arquivo(p) => {
-            let arq = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            let saida = rodio::DeviceSinkBuilder::open_default_sink()
-                .map_err(|e| format!("saída de áudio: {e}"))?;
-            let tocador = rodio::play(saida.mixer(), std::io::BufReader::new(arq))
-                .map_err(|e| format!("{}: {e}", p.display()))?;
-            tocador.sleep_until_end();
-            Ok(())
-        }
+        Som::Arquivo(p) => tocar_arquivo(p),
     }
 }
 

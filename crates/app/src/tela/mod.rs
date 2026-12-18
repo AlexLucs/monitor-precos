@@ -87,6 +87,9 @@ pub struct App {
     exportado: Option<(PathBuf, PathBuf)>,
 }
 
+/// Posicao fora de qualquer monitor (inicio escondido na bandeja).
+const FORA: f32 = -32_000.0;
+
 /// Valor guardado no banco: "x,y,largura,altura,maximizada" (pontos da tela).
 pub const META_JANELA: &str = "janela";
 
@@ -173,6 +176,7 @@ impl App {
         let pedidos = std::sync::Mutex::new(agenda.tx.clone());
         let tx_b = std::sync::Mutex::new(tx.clone());
         let ctx_b = cc.egui_ctx.clone();
+        let banco_b = banco.clone();
         let bandeja = sistema::Bandeja::criar(move |item| {
             let enviar = |p: Pedido| {
                 if let Ok(t) = pedidos.lock() {
@@ -180,13 +184,14 @@ impl App {
                 }
             };
             let pausa = |ate: i64| {
-                enviar(Pedido::PausarAvisos(ate));
+                crate::agenda::definir_pausa(&banco_b, ate);
                 if let Ok(t) = tx_b.lock() {
                     let _ = t.send(Msg::Pausa(ate));
                 }
             };
             match item {
                 ItemBandeja::Abrir => sistema::mostrar(janela),
+                ItemBandeja::Checar => enviar(Pedido::ChecarTudo),
                 ItemBandeja::Pausar(Some(h)) => pausa(chrono::Local::now().timestamp() + h * 3600),
                 ItemBandeja::Pausar(None) => pausa(i64::MAX),
                 ItemBandeja::Ligar => pausa(0),
@@ -226,7 +231,7 @@ impl App {
             janela,
             bandeja,
             proxima: None,
-            pausado_ate: 0,
+            pausado_ate: sistema::PAUSA_ATE.load(std::sync::atomic::Ordering::SeqCst),
             esconder_quadros: if bandeja_inicio { 3 } else { 0 },
             geometria_salva: geometria,
             geometria_nova: None,
@@ -375,24 +380,8 @@ impl App {
                 Msg::AbrirAvisos => self.aba = Aba::Avisos,
                 Msg::Pausa(ate) => {
                     self.pausado_ate = ate;
-                    crate::registro::gravar(
-                        "avisos",
-                        &match ate {
-                            0 => "avisos religados".to_string(),
-                            i64::MAX => "avisos pausados até religar".to_string(),
-                            t => format!(
-                                "avisos pausados até {}",
-                                chrono::DateTime::from_timestamp(t, 0)
-                                    .map(|d| d
-                                        .with_timezone(&chrono::Local)
-                                        .format("%d/%m %H:%M")
-                                        .to_string())
-                                    .unwrap_or_default()
-                            ),
-                        },
-                    );
                     if let Some(b) = &self.bandeja {
-                        b.pausado(ate > 0);
+                        b.atualizar();
                     }
                 }
                 Msg::Foto(bc, uri) => {
@@ -708,8 +697,8 @@ impl App {
                 .font(negrito(20.0))
                 .color(p.texto),
         );
+        self.controles(ui, false);
         ui.horizontal(|ui| {
-            self.controles(ui, false);
             if !self.comparar.is_empty()
                 && ui
                     .button("Exportar")
@@ -752,13 +741,22 @@ impl eframe::App for App {
         if self.esconder_quadros > 0 {
             self.esconder_quadros -= 1;
             sistema::esconder(self.janela);
+            if self.esconder_quadros == 0 {
+                // ja escondida: volta para o lugar salvo
+                let g = Geometria::ler(&self.geometria_salva);
+                let (x, y) = g.map_or((80.0, 60.0), |g| (g.x, g.y));
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
+            }
             ctx.request_repaint();
         }
         self.vigiar_geometria(ctx);
         if self.pausado_ate > 0 && self.pausado_ate != i64::MAX {
             let agora = chrono::Local::now().timestamp();
             if agora >= self.pausado_ate {
-                let _ = self.tx.send(Msg::Pausa(0));
+                self.pausado_ate = 0;
+                if let Some(b) = &self.bandeja {
+                    b.atualizar();
+                }
             } else {
                 ctx.request_repaint_after(Duration::from_secs((self.pausado_ate - agora) as u64));
             }
@@ -959,7 +957,7 @@ impl App {
         let Some((externo, interno)) = ret else {
             return;
         };
-        if fora {
+        if fora || externo.min.x < FORA / 2.0 || externo.min.y < FORA / 2.0 {
             return;
         }
         // maximizada: guarda o tamanho normal anterior e so marca o "max"
@@ -1019,14 +1017,16 @@ pub fn abrir(banco: PathBuf, bandeja: bool, unica: std::net::TcpListener) -> efr
     let (rgba, n) = sistema::icone_rgba();
     // ajustes que valem antes da janela: log, som e onde a janela estava
     let meta = |b: &Banco, k: &str| b.meta(k).ok().flatten();
-    let (log, som, geo) = match Banco::abrir(&banco) {
+    let (log, som, geo, pausa) = match Banco::abrir(&banco) {
         Ok(b) => (
             meta(&b, crate::registro::META_LOG),
             meta(&b, crate::som::META_SOM),
             meta(&b, META_JANELA),
+            crate::agenda::pausa_gravada(&b),
         ),
-        Err(_) => (None, None, None),
+        Err(_) => (None, None, None, 0),
     };
+    sistema::PAUSA_ATE.store(pausa, std::sync::atomic::Ordering::SeqCst);
     if log.as_deref() == Some("1") {
         crate::registro::configurar(banco.parent().map(Path::to_path_buf));
     }
@@ -1043,13 +1043,21 @@ pub fn abrir(banco: PathBuf, bandeja: bool, unica: std::net::TcpListener) -> efr
     let mut vp = egui::ViewportBuilder::default()
         .with_inner_size([1280.0, 800.0])
         .with_active(!bandeja);
-    if let Some(g) = Geometria::ler(&geo_txt)
-        && sistema::cabe_na_tela(g.x as i32, g.y as i32, g.w as i32, g.h as i32)
-    {
-        vp = vp
-            .with_position([g.x, g.y])
-            .with_inner_size([g.w, g.h])
-            .with_maximized(g.max);
+    let geo = Geometria::ler(&geo_txt)
+        .filter(|g| sistema::cabe_na_tela(g.x as i32, g.y as i32, g.w as i32, g.h as i32));
+    if let Some(g) = geo {
+        vp = vp.with_position([g.x, g.y]).with_inner_size([g.w, g.h]);
+    }
+    if bandeja {
+        // o eframe mostra a janela depois do primeiro quadro: nasce fora da tela e
+        // volta ao lugar ja escondida; maximiza so quando for aberta pela bandeja
+        vp = vp.with_position([FORA, FORA]);
+        sistema::MAXIMIZAR_AO_MOSTRAR.store(
+            geo.is_some_and(|g| g.max),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    } else if let Some(g) = geo {
+        vp = vp.with_maximized(g.max);
     }
     let opcoes = eframe::NativeOptions {
         viewport: vp
