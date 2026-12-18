@@ -129,6 +129,90 @@ mod win {
         let _ = std::process::Command::new("explorer").arg(p).spawn();
     }
 
+    fn largo(t: &str) -> Vec<u16> {
+        t.encode_utf16().chain([0]).collect()
+    }
+
+    /// Caixa "Abrir" ou "Salvar como" do Windows. `filtro`: pares (descricao, "*.a;*.b").
+    pub fn escolher_arquivo(
+        j: Janela,
+        salvar: bool,
+        titulo: &str,
+        filtro: &[(&str, &str)],
+        nome_inicial: &str,
+        pasta_inicial: Option<&std::path::Path>,
+    ) -> Option<std::path::PathBuf> {
+        use windows_sys::Win32::UI::Controls::Dialogs::{
+            GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+            OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        };
+        let mut f: Vec<u16> = Vec::new();
+        for (d, e) in filtro {
+            f.extend(largo(d));
+            f.extend(largo(e));
+        }
+        f.push(0);
+        let mut buf = vec![0u16; 1024];
+        for (i, c) in nome_inicial.encode_utf16().take(1000).enumerate() {
+            buf[i] = c;
+        }
+        let tit = largo(titulo);
+        let pasta = pasta_inicial.map(|p| largo(&p.display().to_string()));
+        let ext = filtro
+            .first()
+            .and_then(|(_, e)| e.split(';').next())
+            .map(|e| largo(e.trim_start_matches("*.")));
+        let mut o = OPENFILENAMEW {
+            lStructSize: size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: j.0 as *mut core::ffi::c_void,
+            lpstrFilter: f.as_ptr(),
+            nFilterIndex: 1,
+            lpstrFile: buf.as_mut_ptr(),
+            nMaxFile: buf.len() as u32,
+            lpstrTitle: tit.as_ptr(),
+            lpstrInitialDir: pasta.as_ref().map_or(core::ptr::null(), |p| p.as_ptr()),
+            lpstrDefExt: ext.as_ref().map_or(core::ptr::null(), |e| e.as_ptr()),
+            Flags: OFN_NOCHANGEDIR
+                | OFN_PATHMUSTEXIST
+                | if salvar {
+                    OFN_OVERWRITEPROMPT
+                } else {
+                    OFN_FILEMUSTEXIST
+                },
+            ..Default::default()
+        };
+        // SAFETY: todos os buffers vivem ate o fim da chamada; a caixa e modal
+        let ok = unsafe {
+            if salvar {
+                GetSaveFileNameW(&mut o)
+            } else {
+                GetOpenFileNameW(&mut o)
+            }
+        };
+        if ok == 0 {
+            return None;
+        }
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(std::path::PathBuf::from(String::from_utf16_lossy(
+            &buf[..n],
+        )))
+    }
+
+    /// O retangulo (x, y, largura, altura em pixels) cai em algum monitor ligado?
+    pub fn cabe_na_tela(x: i32, y: i32, w: i32, h: i32) -> bool {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+        // basta a barra de titulo estar visivel
+        let r = RECT {
+            left: x + 40,
+            top: y,
+            right: x + w.max(80) - 40,
+            bottom: y + h.clamp(1, 30),
+        };
+        // SAFETY: RECT local valido durante a chamada
+        !unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONULL) }.is_null()
+    }
+
     pub fn inicia_com_windows() -> bool {
         RegKey::predef(HKEY_CURRENT_USER)
             .open_subkey_with_flags(RUN, KEY_READ)
@@ -169,6 +253,20 @@ mod win {
     pub fn inicia_com_windows() -> bool {
         false
     }
+    pub fn escolher_arquivo(
+        _: Janela,
+        _: bool,
+        _: &str,
+        _: &[(&str, &str)],
+        nome_inicial: &str,
+        pasta_inicial: Option<&std::path::Path>,
+    ) -> Option<std::path::PathBuf> {
+        // sem caixa de dialogo fora do Windows: grava direto na pasta sugerida
+        Some(pasta_inicial?.join(nome_inicial))
+    }
+    pub fn cabe_na_tela(_: i32, _: i32, _: i32, _: i32) -> bool {
+        true
+    }
     pub fn definir_identidade() {}
     pub fn abrir_pasta(p: &std::path::Path) {
         let _ = std::process::Command::new("xdg-open").arg(p).spawn();
@@ -179,17 +277,54 @@ mod win {
 }
 
 pub use win::{
-    abrir_pasta, definir_identidade, definir_inicio, esconder, inicia_com_windows, janela, mostrar,
-    notificar,
+    abrir_pasta, cabe_na_tela, definir_identidade, definir_inicio, escolher_arquivo, esconder,
+    inicia_com_windows, janela, mostrar, notificar,
 };
 
-/// Itens do menu da bandeja.
+/// Pasta Downloads do usuario (sugestao para exportar).
+pub fn pasta_downloads() -> Option<std::path::PathBuf> {
+    let casa = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    let d = std::path::PathBuf::from(casa).join("Downloads");
+    d.is_dir().then_some(d)
+}
+
+/// O que a bandeja pede. Pausar(None) = ate religar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemBandeja {
     Abrir,
-    Checar,
-    Pausar,
+    Pausar(Option<i64>),
+    Ligar,
     Sair,
+}
+
+/// Opcoes do submenu "Pausar avisos" (horas; None = ate religar).
+pub const PAUSAS: [(Option<i64>, &str); 5] = [
+    (Some(1), "1 h"),
+    (Some(3), "3 h"),
+    (Some(6), "6 h"),
+    (Some(12), "12 h"),
+    (None, "Até religar"),
+];
+
+/// Id de texto de cada item do menu e o caminho de volta.
+pub fn id_item(i: ItemBandeja) -> String {
+    match i {
+        ItemBandeja::Abrir => "abrir".into(),
+        ItemBandeja::Pausar(Some(h)) => format!("pausar:{h}"),
+        ItemBandeja::Pausar(None) => "pausar:sempre".into(),
+        ItemBandeja::Ligar => "ligar".into(),
+        ItemBandeja::Sair => "sair".into(),
+    }
+}
+
+pub fn item_do_id(id: &str) -> Option<ItemBandeja> {
+    Some(match id {
+        "abrir" => ItemBandeja::Abrir,
+        "ligar" => ItemBandeja::Ligar,
+        "sair" => ItemBandeja::Sair,
+        "pausar:sempre" => ItemBandeja::Pausar(None),
+        _ => ItemBandeja::Pausar(Some(id.strip_prefix("pausar:")?.parse().ok()?)),
+    })
 }
 
 #[cfg(windows)]
@@ -198,37 +333,46 @@ pub struct Bandeja {
 }
 
 #[cfg(windows)]
+fn montar_menu(pausado: bool) -> Result<tray_icon::menu::Menu, String> {
+    use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+    let e = |e: tray_icon::menu::Error| e.to_string();
+    let menu = Menu::new();
+    if pausado {
+        let i = ItemBandeja::Ligar;
+        menu.append(&MenuItem::with_id(id_item(i), "Ligar avisos", true, None))
+            .map_err(e)?;
+    } else {
+        let sub = Submenu::new("Pausar avisos", true);
+        for (h, t) in PAUSAS {
+            let i = ItemBandeja::Pausar(h);
+            sub.append(&MenuItem::with_id(id_item(i), t, true, None))
+                .map_err(e)?;
+        }
+        menu.append(&sub).map_err(e)?;
+    }
+    menu.append(&PredefinedMenuItem::separator()).map_err(e)?;
+    menu.append(&MenuItem::with_id(
+        id_item(ItemBandeja::Sair),
+        "Sair",
+        true,
+        None,
+    ))
+    .map_err(e)?;
+    Ok(menu)
+}
+
+#[cfg(windows)]
 impl Bandeja {
     /// Cria o icone (na thread da janela). `ao_item` roda em outra thread.
+    /// Clique esquerdo abre a janela; o direito mostra o menu.
     pub fn criar(ao_item: impl Fn(ItemBandeja) + Send + Sync + 'static) -> Result<Bandeja, String> {
         use std::sync::Arc;
-        use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-        use tray_icon::{Icon, MouseButton, TrayIconBuilder, TrayIconEvent};
-        let menu = Menu::new();
-        let itens = [
-            (MenuItem::new("Abrir", true, None), ItemBandeja::Abrir),
-            (
-                MenuItem::new("Checar agora", true, None),
-                ItemBandeja::Checar,
-            ),
-            (
-                MenuItem::new("Pausar avisos por 1 h", true, None),
-                ItemBandeja::Pausar,
-            ),
-        ];
-        for (m, _) in &itens {
-            menu.append(m).map_err(|e| e.to_string())?;
-        }
-        menu.append(&PredefinedMenuItem::separator())
-            .map_err(|e| e.to_string())?;
-        let sair = MenuItem::new("Sair", true, None);
-        menu.append(&sair).map_err(|e| e.to_string())?;
-        let mut ids: Vec<(tray_icon::menu::MenuId, ItemBandeja)> =
-            itens.iter().map(|(m, i)| (m.id().clone(), *i)).collect();
-        ids.push((sair.id().clone(), ItemBandeja::Sair));
+        use tray_icon::menu::MenuEvent;
+        use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
         let (rgba, n) = icone_rgba();
         let icone = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
+            .with_menu(Box::new(montar_menu(false)?))
+            .with_menu_on_left_click(false)
             .with_tooltip("Monitor de Preços")
             .with_icon(Icon::from_rgba(rgba, n, n).map_err(|e| e.to_string())?)
             .build()
@@ -236,13 +380,14 @@ impl Bandeja {
         let ao_item = Arc::new(ao_item);
         let a2 = ao_item.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
-            if let Some((_, i)) = ids.iter().find(|(id, _)| *id == e.id) {
-                ao_item(*i);
+            if let Some(i) = item_do_id(e.id.as_ref()) {
+                ao_item(i);
             }
         })));
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-            if let TrayIconEvent::DoubleClick {
+            if let TrayIconEvent::Click {
                 button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
                 ..
             } = e
             {
@@ -255,6 +400,13 @@ impl Bandeja {
     pub fn dica(&self, t: &str) {
         let _ = self.icone.set_tooltip(Some(t));
     }
+
+    /// Troca o menu: pausado mostra "Ligar avisos"; senao, o submenu de pausa.
+    pub fn pausado(&self, sim: bool) {
+        if let Ok(m) = montar_menu(sim) {
+            self.icone.set_menu(Some(Box::new(m)));
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -266,11 +418,23 @@ impl Bandeja {
         Err("bandeja só no Windows".into())
     }
     pub fn dica(&self, _: &str) {}
+    pub fn pausado(&self, _: bool) {}
 }
 
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn ids_do_menu_vao_e_voltam() {
+        let mut todos = vec![ItemBandeja::Abrir, ItemBandeja::Ligar, ItemBandeja::Sair];
+        todos.extend(PAUSAS.iter().map(|(h, _)| ItemBandeja::Pausar(*h)));
+        for i in todos {
+            assert_eq!(item_do_id(&id_item(i)), Some(i));
+        }
+        assert_eq!(item_do_id("pausar:x"), None);
+        assert_eq!(item_do_id("outro"), None);
+    }
 
     #[test]
     fn icone_tem_azul_branco_e_transparente() {

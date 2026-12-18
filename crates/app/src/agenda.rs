@@ -245,6 +245,28 @@ fn rodada(
             agenda: !tudo,
             ..Opcoes::default()
         });
+        if crate::registro::ligado() {
+            match &r {
+                Ok(r) => {
+                    for p in &r.produtos {
+                        crate::registro::checagem(&format!(
+                            "{} ({}): {:?}, menor {}",
+                            p.nome,
+                            p.barcode,
+                            p.decisao.motivo,
+                            p.resumo
+                                .menor
+                                .map(|c| format!("R$ {}", nucleo::valores::reais(c)))
+                                .unwrap_or_else(|| "sem preço".into())
+                        ));
+                    }
+                    for a in &r.avisos {
+                        crate::registro::gravar("aviso", a);
+                    }
+                }
+                Err(e) => crate::registro::erro(&format!("checagem: {e}")),
+            }
+        }
         let texto = r.map(|r| {
             let avisos: usize = r.produtos.iter().map(|p| p.decisao.avisos.len()).sum();
             let sem_rede = !r.produtos.is_empty()
@@ -275,6 +297,9 @@ fn rodada(
         });
         if texto.is_err() {
             e.espera_ate = agora_unix() + ESPERA_SEM_REDE;
+        }
+        if let Ok(t) = &texto {
+            crate::registro::checagem(t);
         }
         ao_evento(Evento::Checagem(texto));
         ao_evento(Evento::Checando(false));
