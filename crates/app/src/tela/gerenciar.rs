@@ -161,6 +161,12 @@ fn ler_dados(banco: &Path) -> Result<Dados, String> {
     })
 }
 
+/// Grava um ajuste e registra no log.
+fn gravar_ajuste(b: &Banco, chave: &str, valor: &str) -> Result<(), String> {
+    crate::registro::ajuste(chave, valor);
+    b.gravar_meta(chave, valor)
+}
+
 /// Lojas da API para o CEP (ou o local salvo, se o CEP vier vazio). Grava o local e o CEP.
 fn buscar_lojas(banco: &Path, cep: &str) -> Result<(Vec<LojaGerenciar>, Vec<String>), String> {
     let b = Banco::abrir(banco)?;
@@ -176,7 +182,7 @@ fn buscar_lojas(banco: &Path, cep: &str) -> Result<(Vec<LojaGerenciar>, Vec<Stri
             codigo_ibge: l.codigo_ibge,
         };
         b.salvar_local(&l)?;
-        b.gravar_meta(META_CEP, &cep)?;
+        gravar_ajuste(&b, META_CEP, &cep)?;
         l
     };
     let local = mateus::lojas::Local {
@@ -267,8 +273,7 @@ impl App {
     pub(super) fn gravar_tema(&mut self, ctx: &egui::Context, t: Tema) {
         let v = t.texto().to_string();
         self.executar(ctx, move |b| {
-            b.gravar_meta(META_TEMA, &v)
-                .map(|_| "ajustes salvos".to_string())
+            gravar_ajuste(b, META_TEMA, &v).map(|_| "ajustes salvos".to_string())
         });
     }
 
@@ -301,7 +306,7 @@ impl App {
                         let (banco, _) = (self.banco.clone(), ());
                         std::thread::spawn(move || {
                             if let Ok(b) = Banco::abrir(&banco) {
-                                let _ = b.gravar_meta(META_INICIO, "1");
+                                let _ = gravar_ajuste(&b, META_INICIO, "1");
                             }
                         });
                     }
@@ -1199,6 +1204,72 @@ impl App {
 
     // ---------------------------------------------------------------- ajustes
 
+    /// Escolha do alerta sonoro: desligado, beep do Windows ou um arquivo.
+    fn linha_som(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use crate::som::{EXTENSOES, META_SOM, Som};
+        let atual = crate::som::atual();
+        let mut novo: Option<Som> = None;
+        ui.horizontal(|ui| {
+            let texto = match &atual {
+                Som::Desligado => "desligado".to_string(),
+                Som::Beep => "beep do Windows".to_string(),
+                Som::Arquivo(p) => p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| p.display().to_string()),
+            };
+            egui::ComboBox::from_id_salt("som")
+                .selected_text(texto)
+                .width(200.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(atual == Som::Desligado, "desligado")
+                        .clicked()
+                    {
+                        novo = Some(Som::Desligado);
+                    }
+                    if ui
+                        .selectable_label(atual == Som::Beep, "beep do Windows")
+                        .clicked()
+                    {
+                        novo = Some(Som::Beep);
+                    }
+                    if ui.selectable_label(false, "escolher arquivo…").clicked() {
+                        let filtro = EXTENSOES
+                            .iter()
+                            .map(|e| format!("*.{e}"))
+                            .collect::<Vec<_>>()
+                            .join(";");
+                        if let Some(p) = crate::sistema::escolher_arquivo(
+                            self.janela,
+                            false,
+                            "Som do alerta",
+                            &[("Áudio (wav, mp3, ogg, flac)", &filtro)],
+                            "",
+                            None,
+                        ) {
+                            novo = Some(Som::Arquivo(p));
+                        }
+                    }
+                });
+            if ui
+                .add_enabled(atual != Som::Desligado, egui::Button::new("▶ Testar"))
+                .clicked()
+            {
+                crate::som::tocar(&atual);
+            }
+        });
+        if let Some(s) = novo
+            && s != atual
+        {
+            let v = s.gravar();
+            crate::som::definir(s);
+            self.executar(ctx, move |b| {
+                gravar_ajuste(b, META_SOM, &v).map(|_| "ajustes salvos".to_string())
+            });
+        }
+    }
+
     pub(super) fn aba_ajustes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
         ui.label(RichText::new("Ajustes").font(negrito(20.0)).color(p.texto));
         ui.add_space(8.0);
@@ -1251,7 +1322,7 @@ impl App {
                 {
                     let v = if self.ger.avisos_ligados { "1" } else { "0" };
                     self.executar(ctx, move |b| {
-                        b.gravar_meta(META_AVISOS_LIGADOS, v)
+                        gravar_ajuste(b, META_AVISOS_LIGADOS, v)
                             .map(|_| "ajustes salvos".to_string())
                     });
                 }
@@ -1264,8 +1335,7 @@ impl App {
                 {
                     let v = if self.ger.fechar_bandeja { "1" } else { "0" };
                     self.executar(ctx, move |b| {
-                        b.gravar_meta(META_FECHAR, v)
-                            .map(|_| "ajustes salvos".to_string())
+                        gravar_ajuste(b, META_FECHAR, v).map(|_| "ajustes salvos".to_string())
                     });
                 }
                 ui.label(
@@ -1290,6 +1360,46 @@ impl App {
                     self.ger.inicia_windows = crate::sistema::inicia_com_windows();
                 }
                 ui.label("");
+                ui.end_row();
+                ui.label("Alerta sonoro");
+                self.linha_som(ui, ctx);
+                ui.label(RichText::new("toca junto com os avisos do Windows").color(p.fraco));
+                ui.end_row();
+                ui.label("Log em disco");
+                let mut log = crate::registro::ligado();
+                if ui
+                    .checkbox(&mut log, "gravar checagens, ajustes e erros")
+                    .changed()
+                {
+                    let pasta = self.banco.parent().map(Path::to_path_buf);
+                    if log {
+                        crate::registro::configurar(pasta);
+                        crate::registro::gravar("app", "log ligado");
+                    } else {
+                        crate::registro::gravar("app", "log desligado");
+                        crate::registro::configurar(None);
+                    }
+                    let v = if log { "1" } else { "0" };
+                    self.executar(ctx, move |b| {
+                        b.gravar_meta(crate::registro::META_LOG, v)
+                            .map(|_| "ajustes salvos".to_string())
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} na pasta dos dados, até 5 MB (gira sozinho)",
+                            crate::registro::ARQUIVO
+                        ))
+                        .color(p.fraco),
+                    );
+                    if let Some(d) = self.banco.parent() {
+                        let arq = d.join(crate::registro::ARQUIVO);
+                        if arq.exists() && ui.link("abrir").clicked() {
+                            crate::sistema::abrir_pasta(&arq);
+                        }
+                    }
+                });
                 ui.end_row();
             });
         ui.add_space(6.0);
@@ -1334,8 +1444,8 @@ impl App {
                     Ok((iv, av)) => {
                         self.ger.erro_ajustes = None;
                         self.executar(ctx, move |b| {
-                            b.gravar_meta(META_INTERVALO, &iv.to_string())?;
-                            b.gravar_meta(META_AVISO, &av.to_string())?;
+                            gravar_ajuste(b, META_INTERVALO, &iv.to_string())?;
+                            gravar_ajuste(b, META_AVISO, &av.to_string())?;
                             Ok("ajustes salvos".into())
                         });
                     }
@@ -1384,8 +1494,7 @@ impl App {
                     {
                         let v = if self.ger.procurar_auto { "1" } else { "0" };
                         self.executar(ui.ctx(), move |b| {
-                            b.gravar_meta(META_PROCURAR, v)
-                                .map(|_| "ajustes salvos".to_string())
+                            gravar_ajuste(b, META_PROCURAR, v).map(|_| "ajustes salvos".to_string())
                         });
                     }
                     let pode = !self.ger.procurando && !self.ger.atualizando;
