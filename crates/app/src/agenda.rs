@@ -16,6 +16,50 @@ use crate::tela::formulario::{AVISO_PADRAO, INTERVALO_PADRAO};
 pub const META_INTERVALO: &str = "intervalo_geral_min";
 pub const META_AVISO: &str = "intervalo_avisos_min";
 pub const META_AVISOS_LIGADOS: &str = "avisos_ligados";
+/// Avisos do Windows pausados ate (unix; "0" ou vazio = ligados). Gravado pela bandeja
+/// e pelos Ajustes; vale tambem depois de reiniciar o app.
+pub const META_PAUSA: &str = "avisos_pausados_ate";
+
+/// Pausa (ate > agora) ou religa (0) os avisos: memoria, banco e log.
+pub fn definir_pausa(banco: &std::path::Path, ate: i64) {
+    crate::sistema::PAUSA_ATE.store(ate, std::sync::atomic::Ordering::SeqCst);
+    crate::registro::gravar("avisos", &texto_pausa(ate));
+    let banco = banco.to_path_buf();
+    std::thread::spawn(move || match Banco::abrir(&banco) {
+        Ok(b) => {
+            if let Err(e) = b.gravar_meta(META_PAUSA, &ate.to_string()) {
+                crate::registro::erro(&format!("gravar pausa: {e}"));
+            }
+        }
+        Err(e) => crate::registro::erro(&format!("gravar pausa: {e}")),
+    });
+}
+
+/// "pausados até 18/12 14:30", "pausados até religar" ou "ligados".
+pub fn texto_pausa(ate: i64) -> String {
+    match ate {
+        i64::MAX => "pausados até religar".into(),
+        t if t > 0 => format!(
+            "pausados até {}",
+            chrono::DateTime::from_timestamp(t, 0)
+                .map(|d| d
+                    .with_timezone(&chrono::Local)
+                    .format("%d/%m %H:%M")
+                    .to_string())
+                .unwrap_or_default()
+        ),
+        _ => "ligados".into(),
+    }
+}
+
+/// Ate quando os avisos estao pausados, lido do banco.
+pub fn pausa_gravada(b: &Banco) -> i64 {
+    b.meta(META_PAUSA)
+        .ok()
+        .flatten()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
+}
 const META_NOTIF_INICIO: &str = "notificacoes_desde";
 
 const PASSO: Duration = Duration::from_secs(30);
@@ -128,8 +172,6 @@ pub enum Pedido {
     ChecarTudo,
     /// Releia ajustes e produtos (algo mudou na janela).
     Acordar,
-    /// Pausa os avisos do Windows ate este horario (unix).
-    PausarAvisos(i64),
 }
 
 pub enum Evento {
@@ -165,7 +207,6 @@ impl Agenda {
 struct Estado {
     espera_ate: i64,
     ultimo_aviso: i64,
-    pausado_ate: i64,
 }
 
 fn rodar(
@@ -177,7 +218,6 @@ fn rodar(
     let mut e = Estado {
         espera_ate: 0,
         ultimo_aviso: 0,
-        pausado_ate: 0,
     };
     // avisos de antes da agenda existir (importados, fases 3 e 4) nao viram notificacao
     if let Ok(b) = Banco::abrir(&banco)
@@ -193,14 +233,12 @@ fn rodar(
         match rx.recv_timeout(PASSO) {
             Ok(Pedido::ChecarTudo) => tudo = true,
             Ok(Pedido::Acordar) | Err(RecvTimeoutError::Timeout) => {}
-            Ok(Pedido::PausarAvisos(ate)) => e.pausado_ate = ate,
             Err(RecvTimeoutError::Disconnected) => return,
         }
         // junta pedidos acumulados
         while let Ok(p) = rx.try_recv() {
             match p {
                 Pedido::ChecarTudo => tudo = true,
-                Pedido::PausarAvisos(ate) => e.pausado_ate = ate,
                 Pedido::Acordar => {}
             }
         }
@@ -245,6 +283,28 @@ fn rodada(
             agenda: !tudo,
             ..Opcoes::default()
         });
+        if crate::registro::ligado() {
+            match &r {
+                Ok(r) => {
+                    for p in &r.produtos {
+                        crate::registro::checagem(&format!(
+                            "{} ({}): {:?}, menor {}",
+                            p.nome,
+                            p.barcode,
+                            p.decisao.motivo,
+                            p.resumo
+                                .menor
+                                .map(|c| format!("R$ {}", nucleo::valores::reais(c)))
+                                .unwrap_or_else(|| "sem preço".into())
+                        ));
+                    }
+                    for a in &r.avisos {
+                        crate::registro::gravar("aviso", a);
+                    }
+                }
+                Err(e) => crate::registro::erro(&format!("checagem: {e}")),
+            }
+        }
         let texto = r.map(|r| {
             let avisos: usize = r.produtos.iter().map(|p| p.decisao.avisos.len()).sum();
             let sem_rede = !r.produtos.is_empty()
@@ -276,6 +336,9 @@ fn rodada(
         if texto.is_err() {
             e.espera_ate = agora_unix() + ESPERA_SEM_REDE;
         }
+        if let Ok(t) = &texto {
+            crate::registro::checagem(t);
+        }
         ao_evento(Evento::Checagem(texto));
         ao_evento(Evento::Checando(false));
     }
@@ -288,7 +351,7 @@ fn rodada(
         let pend = b.avisos_pendentes()?;
         if !pend.is_empty() {
             if ligados
-                && agora >= e.pausado_ate
+                && agora >= pausa_gravada(&b)
                 && let Some((t, c)) = resumo_notificacao(&pend)
             {
                 notificar(&t, &c);

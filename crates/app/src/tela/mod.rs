@@ -44,6 +44,8 @@ enum Msg {
     Ger(gerenciar::MsgG),
     Agenda(crate::agenda::Evento),
     AbrirAvisos,
+    /// Avisos pausados ate (unix); 0 = ligados.
+    Pausa(i64),
 }
 
 pub struct App {
@@ -74,6 +76,62 @@ pub struct App {
     janela: sistema::Janela,
     bandeja: Option<sistema::Bandeja>,
     proxima: Option<i64>,
+    pausado_ate: i64,
+    /// Quadros em que a janela ainda deve ser escondida (inicio na bandeja: o eframe
+    /// mostra a janela depois do primeiro quadro).
+    esconder_quadros: u8,
+    /// Posicao gravada por ultimo e a que esta esperando para gravar.
+    geometria_salva: String,
+    geometria_nova: Option<(String, std::time::Instant)>,
+    /// Ultima exportacao (html, csv), para oferecer abrir.
+    exportado: Option<(PathBuf, PathBuf)>,
+}
+
+/// Posicao fora de qualquer monitor (inicio escondido na bandeja).
+const FORA: f32 = -32_000.0;
+
+/// Valor guardado no banco: "x,y,largura,altura,maximizada" (pontos da tela).
+pub const META_JANELA: &str = "janela";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Geometria {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub max: bool,
+}
+
+impl Geometria {
+    pub fn ler(t: &str) -> Option<Geometria> {
+        let v: Vec<&str> = t.split(',').collect();
+        let n = |i: usize| {
+            v.get(i)?
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|x| x.is_finite())
+        };
+        let g = Geometria {
+            x: n(0)?,
+            y: n(1)?,
+            w: n(2)?,
+            h: n(3)?,
+            max: v.get(4).map(|m| m.trim() == "1")?,
+        };
+        (g.w >= 200.0 && g.h >= 150.0).then_some(g)
+    }
+
+    pub fn gravar(&self) -> String {
+        format!(
+            "{:.0},{:.0},{:.0},{:.0},{}",
+            self.x,
+            self.y,
+            self.w,
+            self.h,
+            u8::from(self.max)
+        )
+    }
 }
 
 /// Inicio do periodo da vitrine (minigraficos de 30 dias).
@@ -84,6 +142,8 @@ impl App {
         cc: &eframe::CreationContext<'_>,
         banco: PathBuf,
         unica: std::net::TcpListener,
+        bandeja_inicio: bool,
+        geometria: String,
     ) -> App {
         tema::instalar(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
@@ -104,6 +164,7 @@ impl App {
                 ctx_a.request_repaint();
             },
             move |t, c| {
+                crate::som::tocar(&crate::som::atual());
                 let (tx, ctx) = (tx_n.clone(), ctx_n.clone());
                 sistema::notificar(t, c, move || {
                     let _ = tx.send(Msg::AbrirAvisos);
@@ -113,20 +174,31 @@ impl App {
             },
         );
         let pedidos = std::sync::Mutex::new(agenda.tx.clone());
+        let tx_b = std::sync::Mutex::new(tx.clone());
         let ctx_b = cc.egui_ctx.clone();
+        let banco_b = banco.clone();
         let bandeja = sistema::Bandeja::criar(move |item| {
             let enviar = |p: Pedido| {
                 if let Ok(t) = pedidos.lock() {
                     let _ = t.send(p);
                 }
             };
+            let pausa = |ate: i64| {
+                crate::agenda::definir_pausa(&banco_b, ate);
+                if let Ok(t) = tx_b.lock() {
+                    let _ = t.send(Msg::Pausa(ate));
+                }
+            };
             match item {
                 ItemBandeja::Abrir => sistema::mostrar(janela),
                 ItemBandeja::Checar => enviar(Pedido::ChecarTudo),
-                ItemBandeja::Pausar => enviar(Pedido::PausarAvisos(
-                    chrono::Local::now().timestamp() + 3600,
-                )),
-                ItemBandeja::Sair => std::process::exit(0),
+                ItemBandeja::Pausar(Some(h)) => pausa(chrono::Local::now().timestamp() + h * 3600),
+                ItemBandeja::Pausar(None) => pausa(i64::MAX),
+                ItemBandeja::Ligar => pausa(0),
+                ItemBandeja::Sair => {
+                    crate::registro::gravar("app", "saiu pela bandeja");
+                    std::process::exit(0)
+                }
             }
             ctx_b.request_repaint();
         })
@@ -159,6 +231,11 @@ impl App {
             janela,
             bandeja,
             proxima: None,
+            pausado_ate: sistema::PAUSA_ATE.load(std::sync::atomic::Ordering::SeqCst),
+            esconder_quadros: if bandeja_inicio { 3 } else { 0 },
+            geometria_salva: geometria,
+            geometria_nova: None,
+            exportado: None,
         };
         app.carregar(&cc.egui_ctx);
         app.carregar_ger(&cc.egui_ctx);
@@ -285,7 +362,10 @@ impl App {
                 Msg::Agenda(Evento::Checagem(r)) => {
                     match r {
                         Ok(t) => self.status = t,
-                        Err(e) => self.status = format!("erro na checagem: {e}"),
+                        Err(e) => {
+                            crate::registro::erro(&format!("checagem: {e}"));
+                            self.status = format!("erro na checagem: {e}")
+                        }
                     }
                     self.carregar(ctx);
                     self.carregar_ger(ctx);
@@ -298,6 +378,12 @@ impl App {
                     }
                 }
                 Msg::AbrirAvisos => self.aba = Aba::Avisos,
+                Msg::Pausa(ate) => {
+                    self.pausado_ate = ate;
+                    if let Some(b) = &self.bandeja {
+                        b.atualizar();
+                    }
+                }
                 Msg::Foto(bc, uri) => {
                     self.fotos.insert(bc, uri);
                 }
@@ -378,10 +464,6 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    // sem "crescer" ao passar o mouse (o texto parecia andar para a esquerda)
-                    let w = &mut ui.visuals_mut().widgets;
-                    w.hovered.expansion = 0.0;
-                    w.active.expansion = 0.0;
                     let avisos = if self.ger.nao_lidos > 0 {
                         format!("Avisos ({})", self.ger.nao_lidos)
                     } else {
@@ -399,15 +481,29 @@ impl App {
                         let ativo = self.aba == aba;
                         let t = RichText::new(nome).size(14.0).color(Color32::WHITE);
                         let t = if ativo { t.font(negrito(14.0)) } else { t };
-                        let b = egui::Button::new(t)
-                            .fill(if ativo {
-                                Color32::from_black_alpha(40)
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .stroke(egui::Stroke::NONE)
-                            .min_size(egui::vec2(0.0, 42.0));
-                        if ui.add(b).clicked() {
+                        // desenho proprio: o botao do egui muda a margem ao passar o mouse
+                        let galeria = egui::WidgetText::from(t).into_galley(
+                            ui,
+                            Some(egui::TextWrapMode::Extend),
+                            f32::INFINITY,
+                            egui::TextStyle::Button,
+                        );
+                        let tam = egui::vec2(galeria.size().x + 24.0, 42.0);
+                        let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::click());
+                        let fundo = if ativo {
+                            Color32::from_black_alpha(40)
+                        } else if resp.hovered() {
+                            Color32::from_white_alpha(18)
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        ui.painter().rect_filled(rect, 4.0, fundo);
+                        let pos = rect.center() - galeria.size() / 2.0;
+                        ui.painter().galley(pos, galeria, Color32::WHITE);
+                        if resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
                             self.aba = aba;
                         }
                     }
@@ -560,14 +656,29 @@ impl App {
         self.controles(ui, true);
         let serie = self.series.get(&bc).cloned().unwrap_or_default();
         ui.horizontal(|ui| {
-            if ui.button("Exportar CSV").clicked() {
-                self.status = match exportar_csv(&self.banco, &c, &serie) {
-                    Ok(cam) => format!("CSV gravado em {}", cam.display()),
-                    Err(e) => format!("CSV: {e}"),
+            if ui
+                .button("Exportar")
+                .on_hover_text("grava o gráfico em .html e os pontos em .csv")
+                .clicked()
+            {
+                let un = if self.por_unidade {
+                    format!("R$/{}", unidade(&c).map(modelo::sigla).unwrap_or("un"))
+                } else {
+                    "R$".into()
                 };
+                let s = vec![serie_exportar(&c, &serie, self.por_unidade)];
+                let alvo = c.alvo.and_then(|a| {
+                    if self.por_unidade {
+                        modelo::por_unidade(&c, a)
+                    } else {
+                        Some(a)
+                    }
+                });
+                self.exportar(&c.nome, &un, &s, alvo);
             }
             ui.label(RichText::new(format!("{} checagens no período", serie.len())).color(p.fraco));
         });
+        self.aviso_exportado(ui, p);
         historico::grafico_produto(ui, &c, &serie, self.por_unidade, p);
         ui.add_space(8.0);
         historico::tabela(ui, &c, &serie, p);
@@ -587,6 +698,26 @@ impl App {
                 .color(p.texto),
         );
         self.controles(ui, false);
+        ui.horizontal(|ui| {
+            if !self.comparar.is_empty()
+                && ui
+                    .button("Exportar")
+                    .on_hover_text("grava o gráfico em .html e os pontos em .csv")
+                    .clicked()
+            {
+                let s: Vec<crate::exportar::Serie> = self
+                    .comparar
+                    .iter()
+                    .filter_map(|b| {
+                        let c = self.cartoes.iter().find(|c| &c.barcode == b)?;
+                        let pts = self.series.get(b).map(Vec::as_slice).unwrap_or(&[]);
+                        Some(serie_exportar(c, pts, true))
+                    })
+                    .collect();
+                self.exportar("Comparação", "R$ por unidade", &s, None);
+            }
+        });
+        self.aviso_exportado(ui, p);
         if self.comparar.is_empty() {
             ui.label(RichText::new("Marque os produtos na lista ao lado.").color(p.fraco));
             return;
@@ -607,6 +738,29 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
+        if self.esconder_quadros > 0 {
+            self.esconder_quadros -= 1;
+            sistema::esconder(self.janela);
+            if self.esconder_quadros == 0 {
+                // ja escondida: volta para o lugar salvo
+                let g = Geometria::ler(&self.geometria_salva);
+                let (x, y) = g.map_or((80.0, 60.0), |g| (g.x, g.y));
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
+            }
+            ctx.request_repaint();
+        }
+        self.vigiar_geometria(ctx);
+        if self.pausado_ate > 0 && self.pausado_ate != i64::MAX {
+            let agora = chrono::Local::now().timestamp();
+            if agora >= self.pausado_ate {
+                self.pausado_ate = 0;
+                if let Some(b) = &self.bandeja {
+                    b.atualizar();
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_secs((self.pausado_ate - agora) as u64));
+            }
+        }
         if self.bandeja.is_some()
             && self.ger.fechar_bandeja
             && ctx.input(|i| i.viewport().close_requested())
@@ -683,27 +837,167 @@ pub fn extensao(url: &str) -> &'static str {
     }
 }
 
-fn exportar_csv(banco: &Path, c: &Cartao, serie: &[PontoSerie]) -> Result<PathBuf, String> {
-    let pasta = banco
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default()
-        .join("exportados");
-    std::fs::create_dir_all(&pasta).map_err(|e| e.to_string())?;
-    let nome: String = c
-        .nome
-        .chars()
-        .map(|ch| if ch.is_alphanumeric() { ch } else { '_' })
-        .collect();
-    let arq = pasta.join(format!(
-        "{nome}-{}.csv",
-        chrono::Local::now().format("%Y%m%d-%H%M")
-    ));
-    // BOM para o Excel abrir com acentos
-    let mut t = String::from("\u{feff}");
-    t.push_str(&modelo::csv(&c.nome, serie));
-    std::fs::write(&arq, t).map_err(|e| e.to_string())?;
-    Ok(arq)
+/// Pontos de um produto em centavos (ou centavos por unidade) para exportar.
+fn serie_exportar(c: &Cartao, serie: &[PontoSerie], por_un: bool) -> crate::exportar::Serie {
+    crate::exportar::Serie {
+        nome: c.nome.clone(),
+        barcode: c.barcode.clone(),
+        pontos: serie
+            .iter()
+            .map(|p| {
+                let v = p.menor.and_then(|m| {
+                    if por_un {
+                        modelo::por_unidade(c, m)
+                    } else {
+                        Some(m)
+                    }
+                });
+                (p.quando.clone(), v)
+            })
+            .collect(),
+    }
+}
+
+impl App {
+    fn exportar(
+        &mut self,
+        titulo: &str,
+        unidade: &str,
+        series: &[crate::exportar::Serie],
+        alvo: Option<i64>,
+    ) {
+        use crate::exportar as ex;
+        let agora = chrono::Local::now();
+        let nome = format!(
+            "{} {}.html",
+            ex::nome_arquivo(titulo),
+            agora.format("%Y-%m-%d %H%M")
+        );
+        let pasta =
+            sistema::pasta_downloads().or_else(|| self.banco.parent().map(Path::to_path_buf));
+        let Some(arq) = sistema::escolher_arquivo(
+            self.janela,
+            true,
+            "Exportar gráfico (o .csv vai junto, com o mesmo nome)",
+            &[("Página HTML", "*.html")],
+            &nome,
+            pasta.as_deref(),
+        ) else {
+            return;
+        };
+        let quando = agora.format("%Y-%m-%dT%H:%M").to_string();
+        let r = ex::gravar(
+            &arq,
+            &ex::html(titulo, unidade, series, alvo, &quando),
+            &ex::csv(series, unidade),
+        );
+        match r {
+            Ok(par) => {
+                crate::registro::gravar("exportar", &par.0.display().to_string());
+                self.exportado = Some(par);
+            }
+            Err(e) => {
+                crate::registro::erro(&format!("exportar: {e}"));
+                self.status = format!("não foi possível exportar: {e}");
+            }
+        }
+    }
+
+    /// Faixa depois de exportar: abrir no navegador, abrir a pasta ou fechar.
+    fn aviso_exportado(&mut self, ui: &mut egui::Ui, p: &tema::Paleta) {
+        let Some((html, csv)) = self.exportado.clone() else {
+            return;
+        };
+        let mut fechar = false;
+        egui::Frame::new()
+            .fill(p.cartao)
+            .stroke(egui::Stroke::new(1.0, tema::VERDE))
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Exportado: {} e {}",
+                            html.file_name().unwrap_or_default().to_string_lossy(),
+                            csv.file_name().unwrap_or_default().to_string_lossy()
+                        ))
+                        .color(p.texto),
+                    );
+                    if ui.button("Abrir no navegador").clicked() {
+                        sistema::abrir_pasta(&html);
+                        fechar = true;
+                    }
+                    if ui.button("Abrir a pasta").clicked() {
+                        if let Some(d) = html.parent() {
+                            sistema::abrir_pasta(d);
+                        }
+                        fechar = true;
+                    }
+                    if ui.small_button("fechar").clicked() {
+                        fechar = true;
+                    }
+                });
+            });
+        if fechar {
+            self.exportado = None;
+        }
+    }
+
+    /// Grava posicao e tamanho da janela 1 s depois da ultima mudanca.
+    fn vigiar_geometria(&mut self, ctx: &egui::Context) {
+        let (fora, ret, max) = ctx.input(|i| {
+            let v = i.viewport();
+            (
+                v.minimized.unwrap_or(false) || self.esconder_quadros > 0,
+                v.outer_rect.zip(v.inner_rect),
+                v.maximized.unwrap_or(false),
+            )
+        });
+        let Some((externo, interno)) = ret else {
+            return;
+        };
+        if fora || externo.min.x < FORA / 2.0 || externo.min.y < FORA / 2.0 {
+            return;
+        }
+        // maximizada: guarda o tamanho normal anterior e so marca o "max"
+        let anterior = Geometria::ler(&self.geometria_salva);
+        let g = match (max, anterior) {
+            (true, Some(a)) => Geometria { max: true, ..a },
+            _ => Geometria {
+                x: externo.min.x,
+                y: externo.min.y,
+                w: interno.width(),
+                h: interno.height(),
+                max,
+            },
+        };
+        let t = g.gravar();
+        if t == self.geometria_salva {
+            self.geometria_nova = None;
+            return;
+        }
+        match &self.geometria_nova {
+            Some((n, desde)) if *n == t => {
+                if desde.elapsed() >= Duration::from_secs(1) {
+                    self.geometria_salva = t.clone();
+                    self.geometria_nova = None;
+                    let banco = self.banco.clone();
+                    std::thread::spawn(move || {
+                        if let Ok(b) = Banco::abrir(&banco) {
+                            let _ = b.gravar_meta(META_JANELA, &t);
+                        }
+                    });
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(300));
+                }
+            }
+            _ => {
+                self.geometria_nova = Some((t, std::time::Instant::now()));
+                ctx.request_repaint_after(Duration::from_millis(1100));
+            }
+        }
+    }
 }
 
 /// Dica do icone da bandeja.
@@ -721,8 +1015,52 @@ pub fn texto_dica(proxima: Option<i64>, nao_lidos: i64) -> String {
 
 pub fn abrir(banco: PathBuf, bandeja: bool, unica: std::net::TcpListener) -> eframe::Result {
     let (rgba, n) = sistema::icone_rgba();
+    // ajustes que valem antes da janela: log, som e onde a janela estava
+    let meta = |b: &Banco, k: &str| b.meta(k).ok().flatten();
+    let (log, som, geo, pausa) = match Banco::abrir(&banco) {
+        Ok(b) => (
+            meta(&b, crate::registro::META_LOG),
+            meta(&b, crate::som::META_SOM),
+            meta(&b, META_JANELA),
+            crate::agenda::pausa_gravada(&b),
+        ),
+        Err(_) => (None, None, None, 0),
+    };
+    sistema::PAUSA_ATE.store(pausa, std::sync::atomic::Ordering::SeqCst);
+    if log.as_deref() == Some("1") {
+        crate::registro::configurar(banco.parent().map(Path::to_path_buf));
+    }
+    crate::som::definir(crate::som::Som::ler(som.as_deref()));
+    crate::registro::gravar(
+        "app",
+        &format!(
+            "iniciou {} ({})",
+            env!("CARGO_PKG_VERSION"),
+            if bandeja { "na bandeja" } else { "com janela" }
+        ),
+    );
+    let geo_txt = geo.unwrap_or_default();
+    let mut vp = egui::ViewportBuilder::default()
+        .with_inner_size([1280.0, 800.0])
+        .with_active(!bandeja);
+    let geo = Geometria::ler(&geo_txt)
+        .filter(|g| sistema::cabe_na_tela(g.x as i32, g.y as i32, g.w as i32, g.h as i32));
+    if let Some(g) = geo {
+        vp = vp.with_position([g.x, g.y]).with_inner_size([g.w, g.h]);
+    }
+    if bandeja {
+        // o eframe mostra a janela depois do primeiro quadro: nasce fora da tela e
+        // volta ao lugar ja escondida; maximiza so quando for aberta pela bandeja
+        vp = vp.with_position([FORA, FORA]);
+        sistema::MAXIMIZAR_AO_MOSTRAR.store(
+            geo.is_some_and(|g| g.max),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    } else if let Some(g) = geo {
+        vp = vp.with_maximized(g.max);
+    }
     let opcoes = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+        viewport: vp
             .with_visible(!bandeja)
             .with_icon(egui::IconData {
                 rgba,
@@ -730,20 +1068,34 @@ pub fn abrir(banco: PathBuf, bandeja: bool, unica: std::net::TcpListener) -> efr
                 height: n,
             })
             .with_title("Monitor de Preços")
-            .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([520.0, 400.0]),
         ..Default::default()
     };
     eframe::run_native(
         "Monitor de Preços",
         opcoes,
-        Box::new(move |cc| Ok(Box::new(App::novo(cc, banco, unica)))),
+        Box::new(move |cc| Ok(Box::new(App::novo(cc, banco, unica, bandeja, geo_txt)))),
     )
 }
 
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn geometria_vai_e_volta() {
+        let g = Geometria {
+            x: -1200.0,
+            y: 40.0,
+            w: 1100.0,
+            h: 700.0,
+            max: true,
+        };
+        assert_eq!(Geometria::ler(&g.gravar()), Some(g));
+        assert_eq!(Geometria::ler("1,2,3"), None);
+        assert_eq!(Geometria::ler("0,0,50,50,0"), None, "pequena demais");
+        assert_eq!(Geometria::ler("x,0,800,600,0"), None);
+    }
 
     #[test]
     fn extensao_da_foto() {

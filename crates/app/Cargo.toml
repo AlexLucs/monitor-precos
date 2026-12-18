@@ -46,6 +46,9 @@ tauri-winrt-notification = "=0.8.1"
 # Chave HKCU\...\Run para iniciar com o Windows (MIT).
 winreg = "=0.56.0"
 # Mostrar/esconder a janela pela bandeja direto no Win32 (MIT/Apache; ja vem com tray-icon).
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# Alerta sonoro com arquivo wav/mp3/ogg/flac (MIT/Apache). A alternativa sem dependencia
+# (PlaySound do Win32) so toca wav, e o usuario pediu mp3.
+rodio = { version = "=0.23.0", default-features = false, features = ["playback", "wav", "mp3", "vorbis", "flac"] }
 # Pegar o HWND da janela do eframe (MIT/Apache/Zlib; ja vem com o eframe).
 raw-window-handle = "=0.6.2"
