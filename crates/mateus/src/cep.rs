@@ -102,8 +102,9 @@ mod testes {
 
     #[test]
     fn le_a_resposta() {
-        let l = local_da_resposta(&json!({"lat": "-23.5", "lng": "-46.65", "city_ibge": "3550308"}))
-            .unwrap();
+        let l =
+            local_da_resposta(&json!({"lat": "-23.5", "lng": "-46.65", "city_ibge": "3550308"}))
+                .unwrap();
         assert_eq!(
             (l.latitude, l.longitude, l.codigo_ibge.as_str()),
             (-23.5, -46.65, "3550308")

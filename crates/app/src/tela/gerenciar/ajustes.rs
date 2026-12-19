@@ -1,0 +1,452 @@
+//! Aba Ajustes: tema, tempos, avisos, som, inicio com o Windows e atualizacoes.
+
+use super::*;
+
+impl App {
+    /// Estado da pausa (a mesma da bandeja) e como pausar ou religar.
+    pub(in crate::tela) fn linha_pausa(&mut self, ui: &mut egui::Ui) {
+        let agora = chrono::Local::now().timestamp();
+        let ate = crate::sistema::PAUSA_ATE.load(std::sync::atomic::Ordering::SeqCst);
+        let pausado = crate::sistema::pausado(agora);
+        let mut novo: Option<i64> = None;
+        ui.horizontal(|ui| {
+            if pausado {
+                ui.label(
+                    RichText::new(format!("avisos {}", crate::agenda::texto_pausa(ate)))
+                        .color(super::super::tema::LARANJA),
+                );
+                if ui.button("Ligar avisos").clicked() {
+                    novo = Some(0);
+                }
+                if ate != i64::MAX {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs(30));
+                }
+            } else {
+                ui.label("pausar por");
+                for (h, t) in crate::sistema::PAUSAS {
+                    if ui.button(t).clicked() {
+                        novo = Some(h.map_or(i64::MAX, |h| agora + h * 3600));
+                    }
+                }
+            }
+        });
+        if let Some(n) = novo {
+            crate::agenda::definir_pausa(&self.banco, n);
+            self.pausado_ate = n;
+            if let Some(b) = &self.bandeja {
+                b.atualizar();
+            }
+        }
+    }
+
+    /// Escolha do alerta sonoro: desligado, beep do Windows ou um arquivo.
+    pub(in crate::tela) fn linha_som(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use crate::som::{EXTENSOES, META_SOM, Som};
+        let atual = crate::som::atual();
+        let mut novo: Option<Som> = None;
+        ui.horizontal(|ui| {
+            let texto = match &atual {
+                Som::Desligado => "desligado".to_string(),
+                Som::Beep => "beep do Windows".to_string(),
+                Som::Arquivo(p) => p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| p.display().to_string()),
+            };
+            egui::ComboBox::from_id_salt("som")
+                .selected_text(texto)
+                .width(200.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(atual == Som::Desligado, "desligado")
+                        .clicked()
+                    {
+                        novo = Some(Som::Desligado);
+                    }
+                    if ui
+                        .selectable_label(atual == Som::Beep, "beep do Windows")
+                        .clicked()
+                    {
+                        novo = Some(Som::Beep);
+                    }
+                    if ui.selectable_label(false, "escolher arquivo…").clicked() {
+                        let filtro = EXTENSOES
+                            .iter()
+                            .map(|e| format!("*.{e}"))
+                            .collect::<Vec<_>>()
+                            .join(";");
+                        if let Some(p) = crate::sistema::escolher_arquivo(
+                            self.janela,
+                            false,
+                            "Som do alerta",
+                            &[("Áudio (wav, mp3, ogg, flac)", &filtro)],
+                            "",
+                            None,
+                        ) {
+                            novo = Some(Som::Arquivo(p));
+                        }
+                    }
+                });
+            if ui
+                .add_enabled(atual != Som::Desligado, egui::Button::new("▶ Testar"))
+                .clicked()
+            {
+                crate::som::tocar(&atual);
+            }
+        });
+        if let Some(s) = novo
+            && s != atual
+        {
+            let v = s.gravar();
+            crate::som::definir(s);
+            self.executar(ctx, move |b| {
+                gravar_ajuste(b, META_SOM, &v).map(|_| "ajustes salvos".to_string())
+            });
+        }
+    }
+
+    pub(in crate::tela) fn aba_ajustes(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Paleta,
+    ) {
+        egui::ScrollArea::vertical()
+            .id_salt("ajustes_rolagem")
+            .auto_shrink(false)
+            .show(ui, |ui| self.ajustes_conteudo(ui, ctx, p));
+    }
+
+    pub(in crate::tela) fn ajustes_conteudo(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Paleta,
+    ) {
+        ui.label(RichText::new("Ajustes").font(negrito(20.0)).color(p.texto));
+        ui.add_space(8.0);
+        egui::Grid::new("ajustes")
+            .num_columns(3)
+            .min_col_width(COL_AJUSTES)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Tema");
+                let antes = self.tema;
+                egui::ComboBox::from_id_salt("tema_aj")
+                    .selected_text(self.tema.texto())
+                    .show_ui(ui, |ui| {
+                        for t in Tema::TODOS {
+                            ui.selectable_value(&mut self.tema, t, t.texto());
+                        }
+                    });
+                ui.label("");
+                ui.end_row();
+                if self.tema != antes {
+                    self.tema.aplicar(ctx);
+                    self.gravar_tema(ctx, self.tema);
+                }
+                ui.label("Localização");
+                ui.label(match &self.ger.cep_salvo {
+                    Some(c) => format!("CEP {c}"),
+                    None => "não informada".into(),
+                });
+                if ui.link("trocar na aba Lojas").clicked() {
+                    self.aba = Aba::Lojas;
+                }
+                ui.end_row();
+                ui.label("Intervalo geral");
+                campo_tempo(ui, "iv_geral", &mut self.ger.intervalo);
+                ui.label(
+                    RichText::new("de 5 min a 30 dias; cada produto pode ter o seu").color(p.fraco),
+                );
+                ui.end_row();
+                ui.label("Tempo mínimo entre avisos");
+                campo_tempo(ui, "iv_avisos", &mut self.ger.aviso);
+                ui.label(
+                    RichText::new("os avisos do Windows se juntam dentro deste tempo")
+                        .color(p.fraco),
+                );
+                ui.end_row();
+                ui.label("Avisos do Windows");
+                if ui
+                    .checkbox(&mut self.ger.avisos_ligados, "ligados")
+                    .changed()
+                {
+                    let v = if self.ger.avisos_ligados { "1" } else { "0" };
+                    self.executar(ctx, move |b| {
+                        gravar_ajuste(b, META_AVISOS_LIGADOS, v)
+                            .map(|_| "ajustes salvos".to_string())
+                    });
+                }
+                ui.label("");
+                ui.end_row();
+                ui.label("Ao fechar a janela");
+                if ui
+                    .checkbox(&mut self.ger.fechar_bandeja, "continuar na bandeja")
+                    .changed()
+                {
+                    let v = if self.ger.fechar_bandeja { "1" } else { "0" };
+                    self.executar(ctx, move |b| {
+                        gravar_ajuste(b, META_FECHAR, v).map(|_| "ajustes salvos".to_string())
+                    });
+                }
+                ui.label(
+                    RichText::new("para sair de vez, use \"Sair\" no menu do ícone da bandeja")
+                        .color(p.fraco),
+                );
+                ui.end_row();
+                ui.label("Iniciar com o Windows");
+                // confere o registro sempre: pode ter mudado fora do app
+                self.ger.inicia_windows = crate::sistema::inicia_com_windows();
+                let mut quer = self.ger.inicia_windows;
+                if ui
+                    .add_enabled(
+                        cfg!(windows),
+                        egui::Checkbox::new(&mut quer, "abrir na bandeja ao ligar o PC"),
+                    )
+                    .changed()
+                {
+                    let r = crate::sistema::definir_inicio(quer);
+                    let agora = crate::sistema::inicia_com_windows();
+                    self.ger.inicia_windows = agora;
+                    crate::registro::ajuste("iniciar_com_windows", if agora { "1" } else { "0" });
+                    self.ger.msg = Some(match (r, agora == quer) {
+                        (Err(e), _) => Err(format!("Iniciar com o Windows: {e}")),
+                        (Ok(()), false) => {
+                            Err("Iniciar com o Windows: o registro não aceitou a mudança"
+                                .to_string())
+                        }
+                        (Ok(()), true) => Ok(if agora {
+                            "vai iniciar com o Windows".to_string()
+                        } else {
+                            "não vai mais iniciar com o Windows".to_string()
+                        }),
+                    });
+                    self.ger.msg_em = None;
+                }
+                ui.label(
+                    RichText::new("conferido no registro do Windows a cada vez").color(p.fraco),
+                );
+                ui.end_row();
+                ui.label("Pausa dos avisos");
+                self.linha_pausa(ui);
+                ui.label("");
+                ui.end_row();
+                ui.label("Alerta sonoro");
+                self.linha_som(ui, ctx);
+                ui.label(RichText::new("toca junto com os avisos do Windows").color(p.fraco));
+                ui.end_row();
+                ui.label("Estatísticas");
+                if ui
+                    .checkbox(&mut self.est.ligada, "mostrar a aba Estatísticas")
+                    .changed()
+                    && !self.est.ligada
+                    && self.aba == Aba::Estatisticas
+                {
+                    self.aba = Aba::Ajustes;
+                }
+                ui.label(
+                    RichText::new("volta a ficar desligada quando o app reinicia").color(p.fraco),
+                );
+                ui.end_row();
+                ui.label("Log em disco");
+                let mut log = crate::registro::ligado();
+                if ui
+                    .checkbox(&mut log, "gravar checagens, ajustes e erros")
+                    .changed()
+                {
+                    let pasta = self.banco.parent().map(Path::to_path_buf);
+                    if log {
+                        crate::registro::configurar(pasta);
+                        crate::registro::gravar("app", "log ligado");
+                    } else {
+                        crate::registro::gravar("app", "log desligado");
+                        crate::registro::configurar(None);
+                    }
+                    let v = if log { "1" } else { "0" };
+                    self.executar(ctx, move |b| {
+                        b.gravar_meta(crate::registro::META_LOG, v)
+                            .map(|_| "ajustes salvos".to_string())
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} na pasta dos dados, até 5 MB (gira sozinho)",
+                            crate::registro::ARQUIVO
+                        ))
+                        .color(p.fraco),
+                    );
+                    if let Some(d) = self.banco.parent() {
+                        let arq = d.join(crate::registro::ARQUIVO);
+                        if arq.exists() && ui.link("abrir").clicked() {
+                            crate::sistema::abrir_pasta(&arq);
+                        }
+                    }
+                });
+                ui.end_row();
+            });
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(match self.proxima {
+                Some(t) => format!(
+                    "Próxima checagem automática: {}",
+                    super::super::texto_dica(Some(t), 0)
+                        .lines()
+                        .nth(1)
+                        .unwrap_or("")
+                        .trim_start_matches("próxima checagem ")
+                ),
+                None => "A checagem automática começa quando houver produtos ativos.".into(),
+            })
+            .color(p.fraco),
+        );
+        if let Some(e) = &self.ger.erro_ajustes {
+            ui.label(RichText::new(e).color(VERMELHO));
+        }
+        // salva sozinho: 0,7 s depois da ultima mudanca, com o mouse solto
+        let atual = (self.ger.intervalo.minutos(), self.ger.aviso.minutos());
+        let agora = ctx.input(|i| i.time);
+        if self.ger.carregado && atual != self.ger.visto {
+            self.ger.visto = atual;
+            self.ger.mudou_em = agora;
+        }
+        if self.ger.carregado && atual != self.ger.salvo {
+            let solto = !ctx.input(|i| i.pointer.any_down());
+            if solto && agora - self.ger.mudou_em > 0.7 && !self.ger.gravando {
+                let (iv, av) = atual;
+                let ok = validar_intervalo(iv).and_then(|iv| {
+                    if (0..=1440).contains(&av) {
+                        Ok((iv, av))
+                    } else {
+                        Err("o tempo entre avisos vai de 0 a 1 dia".to_string())
+                    }
+                });
+                self.ger.salvo = atual;
+                match ok {
+                    Ok((iv, av)) => {
+                        self.ger.erro_ajustes = None;
+                        self.executar(ctx, move |b| {
+                            gravar_ajuste(b, META_INTERVALO, &iv.to_string())?;
+                            gravar_ajuste(b, META_AVISO, &av.to_string())?;
+                            Ok("ajustes salvos".into())
+                        });
+                    }
+                    Err(e) => self.ger.erro_ajustes = Some(e),
+                }
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(300));
+            }
+        }
+        self.sobre(ui, p);
+    }
+
+    pub(in crate::tela) fn sobre(&mut self, ui: &mut egui::Ui, p: &Paleta) {
+        ui.add_space(24.0);
+        ui.separator();
+        ui.label(RichText::new("Sobre").font(negrito(16.0)).color(p.texto));
+        ui.add_space(4.0);
+        let pasta = self
+            .banco
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        egui::Grid::new("sobre")
+            .num_columns(2)
+            .min_col_width(COL_AJUSTES)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Versão");
+                ui.label(format!(
+                    "{}{}",
+                    env!("CARGO_PKG_VERSION"),
+                    if crate::banco::instalado() {
+                        " (instalado)"
+                    } else {
+                        " (portátil)"
+                    }
+                ));
+                ui.end_row();
+                ui.label("Atualizações");
+                ui.horizontal(|ui| {
+                    if ui
+                        .checkbox(
+                            &mut self.ger.procurar_auto,
+                            "procurar sozinho (1 vez por dia)",
+                        )
+                        .changed()
+                    {
+                        let v = if self.ger.procurar_auto { "1" } else { "0" };
+                        self.executar(ui.ctx(), move |b| {
+                            gravar_ajuste(b, META_PROCURAR, v).map(|_| "ajustes salvos".to_string())
+                        });
+                    }
+                    let pode = !self.ger.procurando && !self.ger.atualizando;
+                    if ui
+                        .add_enabled(pode, egui::Button::new("Procurar agora"))
+                        .clicked()
+                    {
+                        self.ger.procurando = true;
+                        let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+                        std::thread::spawn(move || {
+                            let r = crate::atualizacao::procurar();
+                            let _ = tx.send(Msg::Ger(MsgG::Atualizacao(r, true)));
+                            ctx.request_repaint();
+                        });
+                    }
+                    if self.ger.procurando {
+                        ui.spinner();
+                    }
+                });
+                ui.end_row();
+                if let Some(n) = self.ger.novidade.clone() {
+                    ui.label("");
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Versão {} disponível", n.versao))
+                                .strong()
+                                .color(VERDE),
+                        );
+                        if !n.pagina.is_empty()
+                            && ui.link("ver novidades").on_hover_text(&n.pagina).clicked()
+                        {
+                            crate::sistema::abrir_url(&n.pagina);
+                        }
+                        let pode = !self.ger.atualizando;
+                        if ui
+                            .add_enabled(
+                                pode,
+                                egui::Button::new(
+                                    RichText::new("Atualizar agora").color(Color32::WHITE),
+                                )
+                                .fill(AZUL),
+                            )
+                            .clicked()
+                        {
+                            self.ger.atualizando = true;
+                            let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+                            std::thread::spawn(move || {
+                                let r = crate::atualizacao::aplicar(&n);
+                                let _ = tx.send(Msg::Ger(MsgG::Aplicada(r)));
+                                ctx.request_repaint();
+                            });
+                        }
+                        if self.ger.atualizando {
+                            ui.spinner();
+                            ui.label(RichText::new("baixando…").color(p.fraco));
+                        }
+                    });
+                    ui.end_row();
+                }
+                ui.label("Pasta dos dados");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(pasta.display().to_string()).color(p.fraco));
+                    if ui.button("Abrir").clicked() {
+                        crate::sistema::abrir_pasta(&pasta);
+                    }
+                });
+                ui.end_row();
+            });
+    }
+}

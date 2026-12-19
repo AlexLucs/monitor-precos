@@ -146,7 +146,7 @@ fn main() -> ExitCode {
     let saida = match cmd {
         Comando::Janela(banco, bandeja) => {
             // ja aberto: a outra instancia aparece e esta sai
-            let Some(unica) = app::sistema::instancia_unica() else {
+            let app::sistema::Instancia::Primeira(unica) = app::sistema::instancia_unica() else {
                 return ExitCode::SUCCESS;
             };
             app::sistema::definir_identidade();

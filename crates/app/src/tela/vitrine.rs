@@ -68,7 +68,14 @@ fn cartao(
 
     // foto
     let foto = Rect::from_min_size(pos2(dentro.left(), y), vec2(dentro.width(), 116.0));
-    pt.rect_filled(foto, CornerRadius::same(8), p.foto);
+    // com foto, o fundo e sempre branco: fotos com fundo branco e transparentes ficam
+    // iguais (o branco ocupa o retangulo todo), no tema claro e no escuro
+    let fundo = if foto_uri.is_some() {
+        Color32::WHITE
+    } else {
+        p.foto
+    };
+    pt.rect_filled(foto, CornerRadius::same(8), fundo);
     if let Some(uri) = foto_uri {
         let img = egui::Image::new(uri.clone())
             .fit_to_exact_size(foto.shrink(6.0).size())

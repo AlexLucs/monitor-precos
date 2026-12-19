@@ -259,6 +259,9 @@ pub(crate) fn calcular(
         }
         dados.push(por_loja);
     }
+    // Lojas equivalentes sao decididas so com os produtos desta rodada (a agenda checa
+    // parte deles por vez), entao o agrupamento pode variar entre rodadas. Aceito: ele so
+    // junta linhas na tela e nas notas; no banco cada loja e gravada separada.
     let refs: Vec<&HashMap<String, PorLoja>> = dados.iter().collect();
     let grupos = grupos_equivalentes(&lojas, &ext, &refs);
     let ctx = Contexto {

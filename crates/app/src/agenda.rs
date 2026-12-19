@@ -220,11 +220,13 @@ fn rodar(
         ultimo_aviso: 0,
     };
     // avisos de antes da agenda existir (importados, fases 3 e 4) nao viram notificacao
-    if let Ok(b) = Banco::abrir(&banco)
+    if let Ok(mut b) = Banco::abrir(&banco)
         && matches!(b.meta(META_NOTIF_INICIO), Ok(None))
+        && let Err(e) = b
+            .marcar_notificados(None)
+            .and_then(|_| b.gravar_meta(META_NOTIF_INICIO, &crate::banco::agora()))
     {
-        let _ = b.marcar_notificados(None);
-        let _ = b.gravar_meta(META_NOTIF_INICIO, &crate::banco::agora());
+        crate::registro::erro(&format!("preparar avisos: {e}"));
     }
     let mut tudo = false;
     loop {
@@ -342,7 +344,7 @@ fn rodada(
         ao_evento(Evento::Checagem(texto));
         ao_evento(Evento::Checando(false));
     }
-    let b = Banco::abrir(banco)?;
+    let mut b = Banco::abrir(banco)?;
     // avisos do Windows
     let agora = agora_unix();
     let minimo = num_meta(&b, META_AVISO, AVISO_PADRAO) * 60;
