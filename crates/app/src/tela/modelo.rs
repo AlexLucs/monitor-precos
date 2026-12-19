@@ -6,16 +6,16 @@ use nucleo::valores::{Unidade, normalizar, reais};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ordem {
     Desconto,
-    Queda,
+    Recente,
     Nome,
 }
 
 impl Ordem {
-    pub const TODAS: [Ordem; 3] = [Ordem::Desconto, Ordem::Queda, Ordem::Nome];
+    pub const TODAS: [Ordem; 3] = [Ordem::Desconto, Ordem::Recente, Ordem::Nome];
     pub fn texto(self) -> &'static str {
         match self {
             Ordem::Desconto => "maior desconto",
-            Ordem::Queda => "maior queda no período",
+            Ordem::Recente => "modificação mais recente",
             Ordem::Nome => "nome",
         }
     }
@@ -29,12 +29,47 @@ pub fn sigla(u: Unidade) -> &'static str {
     }
 }
 
-/// "% OFF" do menor preco em relacao ao "de" (inteiro, arredondado para baixo).
-pub fn desconto(c: &Cartao) -> Option<i64> {
-    match (c.de, c.menor) {
-        (Some(de), Some(m)) if de > m && de > 0 => Some((de - m) * 100 / de),
-        _ => None,
+/// Media simples entre o maior e o menor preco da serie do cartao (30 dias na
+/// vitrine), contando o preco atual.
+fn media(c: &Cartao) -> Option<f64> {
+    let precos = c.serie.iter().filter_map(|p| p.menor).chain(c.menor);
+    let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+    for p in precos {
+        lo = lo.min(p);
+        hi = hi.max(p);
     }
+    (lo <= hi && lo > 0).then(|| (lo + hi) as f64 / 2.0)
+}
+
+/// Quanto o preco atual esta abaixo da media (fracao; negativa = acima).
+/// Sem preco: -inf (vai para o fim na ordem por desconto).
+pub fn fracao_desconto(c: &Cartao) -> f64 {
+    match (c.menor, media(c)) {
+        (Some(m), Some(md)) => (md - m as f64) / md,
+        _ => f64::NEG_INFINITY,
+    }
+}
+
+/// Selo "% abaixo da media" (inteiro, arredondado para baixo); None se nao estiver abaixo.
+pub fn desconto(c: &Cartao) -> Option<i64> {
+    let f = fracao_desconto(c);
+    let pct = (f * 100.0 + 1e-9).floor() as i64;
+    (f.is_finite() && pct >= 1).then_some(pct)
+}
+
+/// Quando o menor preco mudou pela ultima vez na serie (sem estoque nao conta).
+pub fn ultima_mudanca(c: &Cartao) -> Option<String> {
+    let mut ant: Option<i64> = None;
+    let mut quando = None;
+    for p in &c.serie {
+        if let Some(v) = p.menor {
+            if ant.is_some_and(|a| a != v) {
+                quando = Some(p.quando.get(..16).unwrap_or(&p.quando).to_string());
+            }
+            ant = Some(v);
+        }
+    }
+    quando
 }
 
 /// Unidade em que o preco e comparado (kg ou L do granel, ou a da medida).
@@ -103,13 +138,6 @@ pub fn filtrar<'a>(cartoes: &'a [Cartao], busca: &str) -> Vec<&'a Cartao> {
         .collect()
 }
 
-fn fracao_desconto(c: &Cartao) -> f64 {
-    match (c.de, c.menor) {
-        (Some(de), Some(m)) if de > m && de > 0 => (de - m) as f64 / de as f64,
-        _ => -1.0,
-    }
-}
-
 pub fn ordenar(cartoes: &mut [&Cartao], ordem: Ordem) {
     // sem preco (sem estoque) sempre no fim
     cartoes.sort_by(|a, b| {
@@ -117,10 +145,13 @@ pub fn ordenar(cartoes: &mut [&Cartao], ordem: Ordem) {
         let resto = match ordem {
             // fracao exata (o selo arredonda para baixo; 6,9% e 6,1% nao empatam)
             Ordem::Desconto => fracao_desconto(b).total_cmp(&fracao_desconto(a)),
-            // a que mais caiu primeiro; sem historico vai depois das que subiram
-            Ordem::Queda => variacao(a)
-                .unwrap_or(f64::MAX)
-                .total_cmp(&variacao(b).unwrap_or(f64::MAX)),
+            // mudanca mais recente primeiro; sem mudanca no periodo vai para o fim
+            Ordem::Recente => match (ultima_mudanca(a), ultima_mudanca(b)) {
+                (Some(x), Some(y)) => y.cmp(&x),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            },
             Ordem::Nome => normalizar(&a.nome).cmp(&normalizar(&b.nome)),
         };
         fim.then(resto)
@@ -244,12 +275,40 @@ pub(crate) mod testes {
         }
     }
 
+    /// Cartao com historico de precos (um ponto por dia).
+    fn com_serie(nome: &str, atual: i64, precos: &[i64]) -> Cartao {
+        let mut c = cartao(nome, Some(atual), None);
+        c.serie = precos
+            .iter()
+            .enumerate()
+            .map(|(i, p)| ponto(&format!("2026-12-{:02}T08:00", i + 1), Some(*p)))
+            .collect();
+        c
+    }
+
     #[test]
-    fn desconto_e_textos() {
-        let c = cartao("Coca", Some(1099), Some(1179));
-        assert_eq!(desconto(&c), Some(6));
-        assert_eq!(desconto(&cartao("x", Some(1099), Some(1099))), None);
+    fn desconto_pela_media_de_maximo_e_minimo() {
+        // max 1200, min 1000: media 1100; atual 1000 = 9,09% abaixo
+        let c = com_serie("Coca", 1000, &[1200, 1100, 1000]);
+        assert_eq!(desconto(&c), Some(9));
+        assert!((fracao_desconto(&c) - 100.0 / 1100.0).abs() < 1e-9);
+        // acima da media: sem selo, fracao negativa
+        let c = com_serie("x", 1200, &[1200, 1000]);
+        assert_eq!(desconto(&c), None);
+        assert!(fracao_desconto(&c) < 0.0);
+        // preco nunca mudou: 0%, sem selo
+        assert_eq!(desconto(&com_serie("x", 500, &[500, 500])), None);
+        // sem historico nem estoque: sem selo; o "de" do site nao conta mais
+        assert_eq!(desconto(&cartao("x", Some(1099), Some(1179))), None);
         assert_eq!(desconto(&cartao("x", None, Some(1099))), None);
+        // o preco atual tambem entra no maximo/minimo
+        let c = com_serie("x", 800, &[1000, 1000]);
+        assert_eq!(desconto(&c), Some(11)); // media 900
+    }
+
+    #[test]
+    fn textos() {
+        let c = cartao("Coca", Some(1099), Some(1179));
         assert_eq!(texto_unidade(&c), "5,50/L");
         assert_eq!(texto_lojas(&c), "Hiper +2");
         let mut g = cartao("Salmão", Some(10989), None);
@@ -262,6 +321,16 @@ pub(crate) mod testes {
         assert_eq!(por_unidade(&g, 10989), Some(10989));
         g.medida = None;
         assert_eq!(texto_unidade(&g), "/kg");
+    }
+
+    #[test]
+    fn ultima_mudanca_de_preco() {
+        let mut c = com_serie("x", 900, &[1000, 1000, 900, 900]);
+        assert_eq!(ultima_mudanca(&c).as_deref(), Some("2026-12-03T08:00"));
+        // sem estoque no meio nao e mudanca; a volta com o mesmo preco tambem nao
+        c.serie[1].menor = None;
+        assert_eq!(ultima_mudanca(&c).as_deref(), Some("2026-12-03T08:00"));
+        assert_eq!(ultima_mudanca(&com_serie("x", 5, &[5, 5])), None);
     }
 
     #[test]
@@ -291,9 +360,9 @@ pub(crate) mod testes {
     #[test]
     fn ordem_com_sem_estoque_no_fim() {
         let cs = [
-            cartao("B", Some(500), Some(1000)),
+            com_serie("B", 900, &[1000]),
             cartao("A", None, None),
-            cartao("C", Some(300), Some(330)),
+            com_serie("C", 990, &[1000]),
         ];
         let mut v: Vec<&Cartao> = cs.iter().collect();
         ordenar(&mut v, Ordem::Desconto);
@@ -303,26 +372,29 @@ pub(crate) mod testes {
     }
 
     #[test]
-    fn desconto_exato_e_queda() {
-        // 6,9% e 6,1%: o selo mostra 6% nos dois, mas a ordem respeita a fracao
+    fn desconto_exato_e_mudanca_recente() {
+        // 6,9% e 6,1% abaixo da media: o selo mostra 6% nos dois, a ordem respeita a fracao
         let cs = [
-            cartao("Pouco", Some(939), Some(1000)),
-            cartao("Muito", Some(931), Some(1000)),
+            com_serie("Pouco", 939, &[1061]), // media 1000
+            com_serie("Muito", 931, &[1069]),
+            com_serie("Acima", 1100, &[1000]),
         ];
         let mut v: Vec<&Cartao> = cs.iter().collect();
         ordenar(&mut v, Ordem::Desconto);
-        assert_eq!(v[0].nome, "Muito");
-        let mut caiu = cartao("Caiu", Some(800), None);
-        caiu.serie = vec![ponto("2026-12-01T08:00", Some(1000))];
-        let mut subiu = cartao("Subiu", Some(1100), None);
-        subiu.serie = vec![ponto("2026-12-01T08:00", Some(1000))];
-        let novo = cartao("Novo", Some(500), None);
-        let cs = [subiu, novo, caiu];
-        let mut v: Vec<&Cartao> = cs.iter().collect();
-        ordenar(&mut v, Ordem::Queda);
         assert_eq!(
             v.iter().map(|c| c.nome.as_str()).collect::<Vec<_>>(),
-            ["Caiu", "Subiu", "Novo"]
+            ["Muito", "Pouco", "Acima"]
+        );
+        let cs = [
+            com_serie("Antiga", 900, &[1000, 900, 900, 900]),
+            com_serie("Parada", 900, &[900, 900]),
+            com_serie("Nova", 900, &[1000, 1000, 1000, 900]),
+        ];
+        let mut v: Vec<&Cartao> = cs.iter().collect();
+        ordenar(&mut v, Ordem::Recente);
+        assert_eq!(
+            v.iter().map(|c| c.nome.as_str()).collect::<Vec<_>>(),
+            ["Nova", "Antiga", "Parada"]
         );
     }
 
