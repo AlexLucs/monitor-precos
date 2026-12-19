@@ -60,8 +60,8 @@ pub enum MsgG {
     Dados(Result<Dados, String>),
     Busca(u64, Busca),
     LojasApi(Result<(Vec<LojaGerenciar>, Vec<String>), String>),
-    /// Lojas de fora da regiao (outro CEP ou link), ja como "nao entrega".
-    LojasFora(Result<Vec<LojaGerenciar>, String>),
+    /// Lista completa de lojas do site.
+    Catalogo(Result<Vec<mateus::lojas::LojaCatalogo>, String>),
     Feito(Result<String, String>),
     /// Resultado da procura (true = pedida pela pessoa, mostra "ja esta na ultima").
     Atualizacao(Result<Option<Novidade>, String>, bool),
@@ -83,6 +83,19 @@ struct Edicao {
     por_loja: Vec<(String, Option<i64>)>,
     granel: bool,
     erro: Option<String>,
+}
+
+/// Estado da janela com a lista completa de lojas.
+#[derive(Default)]
+struct Catalogo {
+    lojas: Option<Vec<mateus::lojas::LojaCatalogo>>,
+    carregando: bool,
+    erro: Option<String>,
+    uf: String,
+    cidade: String,
+    filtro: String,
+    mostrar_todas: bool,
+    marcadas: std::collections::HashSet<String>,
 }
 
 struct Remocao {
@@ -112,10 +125,9 @@ pub struct Gerenciar {
     lojas_alteradas: bool,
     cep: String,
     buscando_lojas: bool,
-    /// CEP de outra regiao e link de produto para adicionar lojas que nao entregam aqui.
-    cep_fora: String,
-    link_loja: String,
-    buscando_fora: bool,
+    /// Janela "Escolher entre todas as lojas".
+    catalogo: Option<Catalogo>,
+    catalogo_aberto: bool,
     // avisos
     /// Avisos: por padrao so os nao lidos; true mostra tambem os lidos.
     mostrar_todos: bool,
@@ -226,39 +238,15 @@ fn buscar_lojas(banco: &Path, cep: &str) -> Result<(Vec<LojaGerenciar>, Vec<Stri
     Ok((lojas, ids))
 }
 
-/// Lojas de outro CEP, sem mexer no local salvo: todas como "nao entrega" e sem distancia
-/// (a distancia seria a partir do outro CEP).
-fn buscar_lojas_fora(cep: &str) -> Result<Vec<LojaGerenciar>, String> {
-    let cep = mateus::cep::normalizar_cep(cep)?;
-    let local = mateus::cep::local_por_cep(mateus::cep::API_CEP, &cep)?;
-    let cliente = Cliente::novo(API_BASE);
-    let api = mateus::lojas::lojas_api(&cliente, &local, Instant::now() + PRAZO_BUSCA)
-        .ok_or("a lista de lojas não respondeu; tente de novo")?;
-    Ok(api
-        .into_iter()
-        .filter(|l| grupo_aceito(&l.grupo))
-        .map(|l| fora_da_regiao(l, false))
-        .collect())
-}
-
-/// Loja pelo link de um produto do site (ou o codigo colado), conferida na API.
-/// Ja entra marcada para monitorar: quem cola o link quer checar essa loja.
-fn buscar_loja_link(texto: &str) -> Result<Vec<LojaGerenciar>, String> {
-    let id = mateus::lojas::loja_do_link(texto).ok_or(
-        "cole o link de um produto do site (mateusmais.com.br/produtos/…) ou o código da loja",
-    )?;
-    let cliente = Cliente::novo(API_BASE);
-    let l = mateus::lojas::loja_por_id(&cliente, &id, Instant::now() + PRAZO_BUSCA)?;
-    Ok(vec![fora_da_regiao(l, true)])
-}
-
-fn fora_da_regiao(l: mateus::lojas::LojaApi, ativa: bool) -> LojaGerenciar {
+/// Loja escolhida na lista completa: entra marcada para monitorar, como "nao entrega"
+/// (quem entrega no CEP ja veio na busca pelo CEP) e sem distancia.
+fn fora_da_regiao(l: &mateus::lojas::LojaCatalogo) -> LojaGerenciar {
     LojaGerenciar {
         loja: LojaDb {
-            market_id: l.id,
+            market_id: l.id.clone(),
             nome: nome_limpo(&l.nome),
-            ativa,
-            ext: l.ext,
+            ativa: true,
+            ext: l.ext.clone(),
         },
         disponivel: false,
         distancia: None,
@@ -439,25 +427,28 @@ impl App {
                     Err(e) => g.msg = Some(Err(e)),
                 }
             }
-            MsgG::LojasFora(r) => {
-                g.buscando_fora = false;
-                match r {
-                    Ok(novas) => {
-                        let total = novas.len();
-                        let n = juntar_fora(&mut g.lojas, novas);
-                        if n > 0 {
-                            g.lojas_alteradas = true;
-                            g.link_loja.clear();
+            MsgG::Catalogo(r) => {
+                if let Some(c) = &mut g.catalogo {
+                    c.carregando = false;
+                    match r {
+                        Ok(l) => {
+                            if c.uf.is_empty() {
+                                // comeca no estado com mais lojas
+                                let mut n: std::collections::HashMap<&str, usize> =
+                                    std::collections::HashMap::new();
+                                for x in &l {
+                                    *n.entry(x.uf.as_str()).or_default() += 1;
+                                }
+                                c.uf = n
+                                    .into_iter()
+                                    .max_by_key(|(_, k)| *k)
+                                    .map(|(u, _)| u.to_string())
+                                    .unwrap_or_default();
+                            }
+                            c.lojas = Some(l);
                         }
-                        g.msg = Some(Ok(match (n, total) {
-                            (0, _) => "nenhuma loja nova: todas já estão na lista".into(),
-                            (1, 1) => "loja adicionada; confira e salve".into(),
-                            _ => format!(
-                                "{n} lojas novas adicionadas; marque as que quer monitorar e salve"
-                            ),
-                        }));
+                        Err(e) => c.erro = Some(e),
                     }
-                    Err(e) => g.msg = Some(Err(e)),
                 }
             }
             MsgG::Atualizacao(r, pedida) => {
@@ -645,36 +636,25 @@ mod testes {
 
     #[test]
     fn lojas_de_fora_entram_sem_repetir() {
+        let cat = |id: &str| mateus::lojas::LojaCatalogo {
+            id: id.into(),
+            nome: format!("Loja {id}"),
+            ext: Some("9".into()),
+            endereco: String::new(),
+            uf: "MA".into(),
+            cidade: "C".into(),
+        };
         let mut lista = vec![lg("a", true, Some(1.0))];
-        let novas = vec![
-            fora_da_regiao(
-                mateus::lojas::LojaApi {
-                    id: "a".into(),
-                    nome: "A de novo".into(),
-                    grupo: String::new(),
-                    distancia: Some(9.0),
-                    ext: None,
-                },
-                false,
-            ),
-            fora_da_regiao(
-                mateus::lojas::LojaApi {
-                    id: "z".into(),
-                    nome: "Longe".into(),
-                    grupo: String::new(),
-                    distancia: Some(300.0),
-                    ext: None,
-                },
-                true,
-            ),
-        ];
+        let novas = vec![fora_da_regiao(&cat("a")), fora_da_regiao(&cat("z"))];
         assert_eq!(juntar_fora(&mut lista, novas), 1);
         assert_eq!(lista.len(), 2);
         assert!(
             lista[0].disponivel && lista[0].distancia == Some(1.0),
             "a nao muda"
         );
-        assert!(!lista[1].disponivel && lista[1].distancia.is_none() && lista[1].loja.ativa);
+        let z = &lista[1];
+        assert!(!z.disponivel && z.distancia.is_none() && z.loja.ativa);
+        assert_eq!(z.loja.ext.as_deref(), Some("9"));
     }
 
     #[test]

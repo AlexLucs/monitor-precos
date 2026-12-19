@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
-use crate::constantes::{CAMINHO_LOJAS, PRAZO_LOJAS};
+use crate::constantes::{CAMINHO_LOJAS, CAMINHO_POR_ESTADO, PRAZO_LOJAS};
 use crate::http::{Cliente, Metodo};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -120,57 +120,88 @@ pub fn id_loja_valido(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// Codigo da loja a partir de um link de produto do site
-/// (`mateusmais.com.br/produtos/<loja>/<produto>`) ou do proprio codigo colado.
-pub fn loja_do_link(texto: &str) -> Option<String> {
-    let t = texto.trim();
-    let id = match t.find("/produtos/") {
-        Some(i) => t[i + "/produtos/".len()..]
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or(""),
-        None => t,
-    };
-    id_loja_valido(id).then(|| id.to_ascii_lowercase())
+/// Loja da lista completa do site (por estado e cidade).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LojaCatalogo {
+    pub id: String,
+    pub nome: String,
+    pub ext: Option<String>,
+    pub endereco: String,
+    pub uf: String,
+    pub cidade: String,
 }
 
-/// Confere uma loja pelo codigo: uma busca de 1 produto nela. A loja existe se a API
-/// responder com um produto dela; o nome vem do campo `market_name` do produto.
-pub fn loja_por_id(cliente: &Cliente, id: &str, prazo: Instant) -> Result<LojaApi, String> {
-    if !id_loja_valido(id) {
-        return Err("código de loja inválido".into());
+/// Le a resposta de `market/by_states/`: [{uf, cities: [{name, markets: [{id, name,
+/// external_code, address}]}]}]. Ignora o que nao tiver codigo valido; sem repetir lojas.
+pub fn ler_catalogo(v: &Value) -> Vec<LojaCatalogo> {
+    let mut saida: Vec<LojaCatalogo> = Vec::new();
+    let mut vistos = std::collections::HashSet::new();
+    for est in v.as_array().into_iter().flatten() {
+        let uf = texto(est.get("uf")).unwrap_or_default();
+        for cid in est
+            .get("cities")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let cidade = texto(cid.get("name")).unwrap_or_default();
+            for m in cid
+                .get("markets")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let Some(id) = texto(m.get("id")).filter(|i| id_loja_valido(i)) else {
+                    continue;
+                };
+                if !vistos.insert(id.clone()) {
+                    continue;
+                }
+                saida.push(LojaCatalogo {
+                    nome: texto(m.get("name"))
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| id.clone()),
+                    ext: texto(m.get("external_code")).filter(|s| !s.is_empty()),
+                    endereco: texto(m.get("address")).unwrap_or_default(),
+                    uf: uf.clone(),
+                    cidade: cidade.clone(),
+                    id,
+                });
+            }
+        }
     }
-    let params = crate::consulta::params_busca("", id, &[], 1);
-    let corpo = serde_json::json!({"facets": crate::constantes::FACETS, "params": params,
-        "index": crate::constantes::INDICE_BUSCA, "service": crate::constantes::SERVICO,
-        "market_priority": {"market_ids": [id]}});
-    let r = cliente.requisitar(
-        Metodo::Post,
-        crate::constantes::CAMINHO_BUSCA,
-        Some(&corpo),
-        prazo,
-    );
-    if !r.ok {
-        return Err(format!("a loja não respondeu ({})", r.erro));
-    }
-    let hits = r
+    saida
+}
+
+/// Lista completa de lojas do site (a mesma da tela "Selecione sua cidade").
+pub fn catalogo(cliente: &Cliente, prazo: Instant) -> Result<Vec<LojaCatalogo>, String> {
+    let r = cliente.requisitar(Metodo::Get, CAMINHO_POR_ESTADO, None, prazo);
+    let lista = r
         .json
         .as_ref()
-        .and_then(crate::resposta::hits_ou_none)
-        .unwrap_or_default();
-    let h = hits
-        .iter()
-        .find(|h| h.get("market_id").and_then(Value::as_str) == Some(id))
-        .ok_or("nenhum produto à venda nesta loja; confira o link")?;
-    Ok(LojaApi {
-        id: id.to_string(),
-        nome: texto(h.get("market_name"))
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| id.chars().take(8).collect()),
-        grupo: texto(h.get("market_category_name")).unwrap_or_default(),
-        distancia: None,
-        ext: None,
-    })
+        .filter(|_| r.ok)
+        .map(ler_catalogo)
+        .ok_or_else(|| format!("a lista de lojas não respondeu ({})", r.erro))?;
+    if lista.is_empty() {
+        return Err("a lista de lojas veio vazia; tente de novo".into());
+    }
+    Ok(lista)
+}
+
+/// Loja de mercado (o que tem preco de supermercado): tira Eletro, Farma, Mais Fraldas,
+/// Automotivo, Encomendas e Almoxarifado, pelo nome.
+pub fn e_mercado(nome: &str) -> bool {
+    let n = nucleo::valores::normalizar(nome);
+    ![
+        "eletro",
+        "farma",
+        "mais fraldas",
+        "automotivo",
+        "encomendas",
+        "almoxarifado",
+    ]
+    .iter()
+    .any(|x| n.contains(x))
 }
 
 /// {market_id: external_code} das lojas monitoradas, com prazo proprio de 8 s.
@@ -196,48 +227,57 @@ mod testes {
     use super::*;
 
     #[test]
-    fn codigo_da_loja_pelo_link() {
-        let id = "237a2010-2f46-4424-b5e8-d209aaa8a169";
+    fn le_lista_por_estado_e_separa_mercados() {
+        let v = json!([
+            {"uf": "MA", "cities": [
+                {"name": "Cidade A", "markets": [
+                    {"id": "a-1", "name": "Mix Mateus Centro", "external_code": "10", "address": "Rua 1"},
+                    {"id": "a-2", "name": "Eletro Mateus Centro - Retirada", "external_code": "11"},
+                    {"id": "../x", "name": "Ruim"}
+                ]},
+                {"name": "Cidade B", "markets": [
+                    {"id": "a-1", "name": "Repetida"},
+                    {"id": "b-1", "name": "Mateus Farma"}
+                ]}
+            ]},
+            {"uf": "PA", "cities": "lixo"}
+        ]);
+        let l = ler_catalogo(&v);
+        assert_eq!(l.len(), 3);
         assert_eq!(
-            loja_do_link(&format!(
-                "https://mateusmais.com.br/produtos/{id}/aedab31a?x=1"
-            )),
-            Some(id.to_string())
+            (
+                l[0].uf.as_str(),
+                l[0].cidade.as_str(),
+                l[0].ext.as_deref(),
+                l[0].endereco.as_str()
+            ),
+            ("MA", "Cidade A", Some("10"), "Rua 1")
         );
-        assert_eq!(
-            loja_do_link(&format!("  {}  ", id.to_uppercase())),
-            Some(id.to_string())
-        );
-        assert_eq!(
-            loja_do_link("https://mateusmais.com.br/produtos/../x"),
-            None
-        );
-        assert_eq!(loja_do_link("mateusmais.com.br"), None);
-        assert_eq!(loja_do_link(""), None);
+        let mercados: Vec<&str> = l
+            .iter()
+            .filter(|x| e_mercado(&x.nome))
+            .map(|x| x.id.as_str())
+            .collect();
+        assert_eq!(mercados, ["a-1"]);
+        assert!(ler_catalogo(&json!({"x": 1})).is_empty());
     }
 
     #[test]
-    fn confere_loja_por_um_produto() {
-        let base = servidor_local(|_, corpo| {
-            let id = corpo["market_priority"]["market_ids"][0]
-                .as_str()
-                .unwrap_or("");
-            if id == "m-ok" {
+    fn catalogo_pela_api() {
+        let base = servidor_local(|caminho, _| {
+            if caminho == CAMINHO_POR_ESTADO {
                 R::json(
-                    json!({"hits": [{"market_id": "m-ok", "market_name": "Mix Mateus Longe",
-                                         "market_category_name": "Supermercados", "barcode": "1"}]}),
+                    json!([{"uf": "MA", "cities": [{"name": "C", "markets": [{"id": "m1", "name": "Loja"}]}]}]),
                 )
             } else {
-                R::json(json!({"hits": []}))
+                R::json(json!([]))
             }
         });
         let c = Cliente::novo(&base);
         let prazo = Instant::now() + std::time::Duration::from_secs(5);
-        let l = loja_por_id(&c, "m-ok", prazo).expect("loja");
-        assert_eq!(l.nome, "Mix Mateus Longe");
-        assert_eq!(l.distancia, None);
-        assert!(loja_por_id(&c, "m-vazia", prazo).is_err());
-        assert!(loja_por_id(&c, "../x", prazo).is_err());
+        assert_eq!(catalogo(&c, prazo).expect("lista")[0].nome, "Loja");
+        let vazio = servidor_local(|_, _| R::json(json!([])));
+        assert!(catalogo(&Cliente::novo(&vazio), prazo).is_err());
     }
     use crate::servidor_teste::{Resposta as R, servidor_local};
     use serde_json::json;

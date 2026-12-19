@@ -4,6 +4,8 @@ use std::time::Duration;
 
 pub const API_BASE: &str = "https://app.mateusmais.com.br/api";
 pub const CAMINHO_LOJAS: &str = "/products/market-category-group/";
+/// Todas as lojas por estado e cidade (a tela "Selecione sua cidade" do site).
+pub const CAMINHO_POR_ESTADO: &str = "/products/market/by_states/";
 pub const CAMINHO_BUSCA: &str = "/products/internal/v1/service/priority";
 pub const CAMINHO_LOTE: &str = "/products/internal/v1/service/priority/queries";
 pub const INDICE_BUSCA: &str = "SHOWCASE_catalog_product_api_index_PROD_total_quantity_sold_desc";
