@@ -11,7 +11,7 @@ use crate::lojas::Local;
 pub const API_CEP: &str = "https://cep.awesomeapi.com.br";
 const PRAZO_CEP: Duration = Duration::from_secs(10);
 
-/// "65075-000", "65075000" ou " 65.075-000 " viram "65075000"; o resto e erro.
+/// "01001-000", "01001000" ou " 01.001-000 " viram "01001000"; o resto e erro.
 pub fn normalizar_cep(s: &str) -> Result<String, String> {
     let d: String = s
         .chars()
@@ -21,7 +21,7 @@ pub fn normalizar_cep(s: &str) -> Result<String, String> {
         Ok(d)
     } else {
         Err(format!(
-            "CEP inválido: \"{}\" (use 8 dígitos, ex.: 65075000)",
+            "CEP inválido: \"{}\" (use 8 dígitos, ex.: 01001000)",
             s.trim()
         ))
     }
@@ -36,7 +36,7 @@ fn numero(v: Option<&Value>) -> Option<f64> {
     .filter(|f: &f64| f.is_finite())
 }
 
-/// Resposta da AwesomeAPI: {"lat": "-2.5", "lng": "-44.2", "city_ibge": "2111300", ...}
+/// Resposta da AwesomeAPI: {"lat": "-23.5", "lng": "-46.6", "city_ibge": "3550308", ...}
 pub fn local_da_resposta(v: &Value) -> Option<Local> {
     let latitude = numero(v.get("lat")).filter(|f| (-90.0..=90.0).contains(f))?;
     let longitude = numero(v.get("lng")).filter(|f| (-180.0..=180.0).contains(f))?;
@@ -90,7 +90,7 @@ mod testes {
 
     #[test]
     fn normaliza_cep() {
-        assert_eq!(normalizar_cep(" 65.075-000 ").unwrap(), "65075000");
+        assert_eq!(normalizar_cep(" 01.001-000 ").unwrap(), "01001000");
         assert!(normalizar_cep("6507500").is_err());
         assert!(normalizar_cep("6507500a").is_err());
         assert!(
@@ -102,11 +102,12 @@ mod testes {
 
     #[test]
     fn le_a_resposta() {
-        let l = local_da_resposta(&json!({"lat": "-2.5", "lng": "-44.25", "city_ibge": "2111300"}))
-            .unwrap();
+        let l =
+            local_da_resposta(&json!({"lat": "-23.5", "lng": "-46.65", "city_ibge": "3550308"}))
+                .unwrap();
         assert_eq!(
             (l.latitude, l.longitude, l.codigo_ibge.as_str()),
-            (-2.5, -44.25, "2111300")
+            (-23.5, -46.65, "3550308")
         );
         assert!(local_da_resposta(&json!({"lat": "", "lng": "-44", "city_ibge": "1"})).is_none());
         assert!(local_da_resposta(&json!({"lat": "-2", "lng": "-44"})).is_none());
@@ -118,16 +119,16 @@ mod testes {
     #[test]
     fn consulta_pelo_servidor() {
         let base = servidor_local(|caminho, _| match caminho {
-            "/json/65075000" => resp(
+            "/json/01001000" => resp(
                 200,
-                json!({"lat": "-2.5", "lng": "-44.2", "city_ibge": "2111300"}),
+                json!({"lat": "-23.5", "lng": "-46.6", "city_ibge": "3550308"}),
             ),
             "/json/11111111" => resp(429, json!({"code": "QuotaExceeded"})),
             _ => resp(404, json!({"code": "not_found"})),
         });
         assert_eq!(
-            local_por_cep(&base, "65075-000").unwrap().codigo_ibge,
-            "2111300"
+            local_por_cep(&base, "01001-000").unwrap().codigo_ibge,
+            "3550308"
         );
         assert!(
             local_por_cep(&base, "00000000")

@@ -51,7 +51,7 @@ pub fn agrupar(termo: &str, lojas: &[String], respostas: &[Option<Vec<Value>>]) 
     let mut cands: Vec<Candidato> = Vec::new();
     for (m, hits) in lojas.iter().zip(respostas) {
         for h in hits.iter().flatten().filter_map(Hit::de_json) {
-            if h.barcode.is_empty() {
+            if !nucleo::valores::codigo_valido(&h.barcode) {
                 continue;
             }
             let i = match cands.iter().position(|c| c.barcode == h.barcode) {

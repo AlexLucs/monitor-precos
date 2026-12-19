@@ -229,7 +229,6 @@ pub fn resumir(
     let mut unidade = None;
     if granel || meds.len() > 1 {
         let mut unids: Vec<Unidade> = meds.iter().map(|(_, u)| *u).collect();
-        unids.dedup();
         unids.sort_by_key(|u| *u as u8);
         unids.dedup();
         if unids.len() == 1 {
@@ -412,6 +411,47 @@ mod testes {
         // ordem: com estoque, com hit, sem o produto, sem resposta
         let ordem: Vec<&str> = r.linhas.iter().map(|l| l.ids[0].as_str()).collect();
         assert_eq!(ordem, vec!["m0", "m1", "m2", "m3", "m5", "m4"]);
+    }
+
+    #[test]
+    fn medida_zero_ou_negativa_nao_vira_menor() {
+        // loja com medida 0 e outra com medida negativa: sem medida, nunca o menor
+        let pl = mapa(vec![
+            (
+                "m0",
+                h(hit_json("m0", "111", 10.0, 9.0, 5.0, 2.0, "L", json!({}))),
+            ),
+            (
+                "m1",
+                h(hit_json("m1", "111", 10.0, 1.0, 5.0, 0.0, "L", json!({}))),
+            ),
+            (
+                "m2",
+                h(hit_json("m2", "111", 10.0, 1.0, 5.0, -1.0, "L", json!({}))),
+            ),
+            (
+                "m3",
+                h(hit_json(
+                    "m3",
+                    "111",
+                    10.0,
+                    8.0,
+                    5.0,
+                    1000.0,
+                    "ML",
+                    json!({}),
+                )),
+            ),
+        ]);
+        let r = resumir(&lojas(), l2(), &pl, &[]);
+        assert_eq!(r.menor, Some(450));
+        assert!(r.linhas.iter().all(|l| l.por.is_none_or(|p| p > 0)));
+        assert!(
+            r.linhas
+                .iter()
+                .filter(|l| l.ids[0] == "m1" || l.ids[0] == "m2")
+                .all(|l| l.sem_medida && !l.disp)
+        );
     }
 
     #[test]

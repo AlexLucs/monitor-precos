@@ -16,6 +16,9 @@ Na página de [Releases](../../releases/latest):
 - **`monitor-precos-x.y.z-portatil.exe`**: sem instalar. Crie uma pasta `dados` ao lado
   do `.exe` para guardar os dados ali.
 
+Antes de atualizar a estrutura do banco ou de apagar o histórico de um produto, o app guarda
+uma cópia do banco na pasta `copias`, ao lado dele (as 3 mais recentes de cada tipo).
+
 Na primeira execução o Windows pode mostrar "o Windows protegeu o computador"
 (o `.exe` não tem assinatura digital paga): clique em **Mais informações → Executar assim
 mesmo**.
