@@ -20,6 +20,9 @@ use super::tema::{AZUL, Paleta, Tema, VERDE, VERMELHO, negrito};
 use super::{Aba, App, Msg};
 
 /// Chaves dos ajustes na tabela meta.
+/// Largura da primeira coluna dos Ajustes (as duas grades alinham).
+const COL_AJUSTES: f32 = 200.0;
+
 pub const META_TEMA: &str = "tema";
 pub const META_CEP: &str = "cep";
 pub const META_INTERVALO: &str = "intervalo_geral_min";
@@ -413,36 +416,90 @@ impl App {
         }
     }
 
-    fn mensagem(&mut self, ui: &mut egui::Ui) {
-        // aviso de sucesso some sozinho depois de 3 s; erro fica ate fechar
-        let t = ui.input(|i| i.time);
+    /// Aviso de "salvo" ou erro: icone no canto inferior direito da janela.
+    /// Sucesso (check verde) some sozinho em 2 s; erro (exclamacao vermelha) fica ate o
+    /// clique, que mostra o texto completo.
+    pub(super) fn icone_aviso(&mut self, ctx: &egui::Context) {
+        const DURA: f64 = 2.0;
+        let t = ctx.input(|i| i.time);
         match (&self.ger.msg, self.ger.msg_em) {
             (Some(Ok(_)), None) => self.ger.msg_em = Some(t),
-            (Some(Ok(_)), Some(desde)) if t - desde > 3.0 => {
+            (Some(Ok(_)), Some(desde)) if t - desde > DURA => {
                 self.ger.msg = None;
                 self.ger.msg_em = None;
             }
             (None, Some(_)) | (Some(Err(_)), Some(_)) => self.ger.msg_em = None,
             _ => {}
         }
-        if matches!(self.ger.msg, Some(Ok(_))) {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(500));
+        let Some(m) = self.ger.msg.clone() else {
+            return;
+        };
+        let (texto, erro) = match &m {
+            Ok(t) => (t.clone(), false),
+            Err(e) => (e.clone(), true),
+        };
+        // some aos poucos no ultimo meio segundo
+        let alfa = match self.ger.msg_em {
+            Some(desde) if !erro => ((DURA - (t - desde)) / 0.5).clamp(0.0, 1.0) as f32,
+            _ => 1.0,
+        };
+        if !erro {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        if let Some(m) = &self.ger.msg {
-            let (t, c) = match m {
-                Ok(t) => (t.as_str(), VERDE),
-                Err(e) => (e.as_str(), VERMELHO),
-            };
-            let mut fechar = false;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(t).color(c));
-                fechar = ui.small_button("ok").clicked();
+        let cor = if erro { VERMELHO } else { VERDE }.gamma_multiply(alfa);
+        let branco = Color32::WHITE.gamma_multiply(alfa);
+        let mut fechar = false;
+        egui::Area::new(egui::Id::unique("icone_aviso"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-18.0, -40.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let (r, resp) =
+                    ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::click());
+                let pt = ui.painter();
+                let c = r.center();
+                pt.circle_filled(c, 17.0, cor);
+                let traco = egui::Stroke::new(3.0, branco);
+                if erro {
+                    pt.line_segment([c + egui::vec2(0.0, -9.0), c + egui::vec2(0.0, 3.0)], traco);
+                    pt.circle_filled(c + egui::vec2(0.0, 9.0), 2.0, branco);
+                } else {
+                    pt.line_segment(
+                        [c + egui::vec2(-8.0, 0.0), c + egui::vec2(-2.5, 6.0)],
+                        traco,
+                    );
+                    pt.line_segment(
+                        [c + egui::vec2(-2.5, 6.0), c + egui::vec2(8.0, -6.0)],
+                        traco,
+                    );
+                }
+                let resp = resp.on_hover_text(&texto);
+                if erro {
+                    let id = egui::Id::unique("icone_aviso_aberto");
+                    if resp.clicked() {
+                        ui.ctx().data_mut(|d| {
+                            let v = d.get_temp::<bool>(id).unwrap_or(false);
+                            d.insert_temp(id, !v)
+                        });
+                    }
+                    if ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+                        egui::Area::new(egui::Id::unique("icone_aviso_texto"))
+                            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-18.0, -84.0))
+                            .order(egui::Order::Tooltip)
+                            .show(ui.ctx(), |ui| {
+                                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                    ui.set_max_width(420.0);
+                                    ui.label(RichText::new(&texto).color(VERMELHO));
+                                    if ui.button("Ok").clicked() {
+                                        fechar = true;
+                                        ui.ctx().data_mut(|d| d.insert_temp(id, false));
+                                    }
+                                });
+                            });
+                    }
+                }
             });
-            if fechar {
-                self.ger.msg = None;
-            }
-            ui.add_space(6.0);
+        if fechar {
+            self.ger.msg = None;
         }
     }
 
@@ -462,7 +519,6 @@ impl App {
             .color(p.fraco),
         );
         ui.add_space(8.0);
-        self.mensagem(ui);
         let ativas: Vec<String> = self
             .ger
             .lojas_db
@@ -559,7 +615,7 @@ impl App {
                                                         if c.granel {
                                                             "granel".into()
                                                         } else {
-                                                            "-".into()
+                                                            "—".into()
                                                         }
                                                     },
                                                 ),
@@ -681,7 +737,7 @@ impl App {
                                         .medida
                                         .as_ref()
                                         .map(texto_medida)
-                                        .unwrap_or("-".into()),
+                                        .unwrap_or("—".into()),
                                 )
                                 .color(p.fraco),
                             );
@@ -690,7 +746,7 @@ impl App {
                                     g.produto
                                         .alvo
                                         .map(|a| format!("R$ {}", reais(a)))
-                                        .unwrap_or("-".into()),
+                                        .unwrap_or("—".into()),
                                 )
                                 .color(p.fraco),
                             );
@@ -1001,7 +1057,6 @@ impl App {
             .color(p.fraco),
         );
         ui.add_space(8.0);
-        self.mensagem(ui);
         ui.horizontal(|ui| {
             ui.label("CEP");
             ui.add(
@@ -1056,7 +1111,7 @@ impl App {
                     mudou |= ui.checkbox(&mut l.loja.ativa, "").changed();
                     ui.label(RichText::new(&l.loja.nome).color(if l.loja.ativa { p.texto } else { p.fraco }));
                     ui.label(
-                        RichText::new(l.distancia.map(|d| format!("{:.1} km", d).replace('.', ",")).unwrap_or("-".into()))
+                        RichText::new(l.distancia.map(|d| format!("{:.1} km", d).replace('.', ",")).unwrap_or("—".into()))
                             .color(p.fraco),
                     );
                     if l.disponivel {
@@ -1136,7 +1191,6 @@ impl App {
             });
         });
         ui.add_space(8.0);
-        self.mensagem(ui);
         let mut abrir: Option<(i64, String, bool)> = None;
         let mut ler: Option<i64> = None;
         egui::ScrollArea::vertical()
@@ -1180,7 +1234,7 @@ impl App {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if !a.lido && ui.small_button("marcar lido").clicked() {
+                                        if !a.lido && ui.button("Marcar como lido").clicked() {
                                             ler = Some(a.id);
                                         }
                                     },
@@ -1234,7 +1288,7 @@ impl App {
             } else {
                 ui.label("pausar por");
                 for (h, t) in crate::sistema::PAUSAS {
-                    if ui.small_button(t).clicked() {
+                    if ui.button(t).clicked() {
                         novo = Some(h.map_or(i64::MAX, |h| agora + h * 3600));
                     }
                 }
@@ -1316,12 +1370,19 @@ impl App {
     }
 
     pub(super) fn aba_ajustes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
+        egui::ScrollArea::vertical()
+            .id_salt("ajustes_rolagem")
+            .auto_shrink(false)
+            .show(ui, |ui| self.ajustes_conteudo(ui, ctx, p));
+    }
+
+    fn ajustes_conteudo(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
         ui.label(RichText::new("Ajustes").font(negrito(20.0)).color(p.texto));
         ui.add_space(8.0);
-        self.mensagem(ui);
         egui::Grid::new("ajustes")
             .num_columns(3)
-            .spacing([12.0, 12.0])
+            .min_col_width(COL_AJUSTES)
+            .spacing([12.0, 6.0])
             .show(ui, |ui| {
                 ui.label("Tema");
                 let antes = self.tema;
@@ -1429,6 +1490,19 @@ impl App {
                 self.linha_som(ui, ctx);
                 ui.label(RichText::new("toca junto com os avisos do Windows").color(p.fraco));
                 ui.end_row();
+                ui.label("Estatísticas");
+                if ui
+                    .checkbox(&mut self.est.ligada, "mostrar a aba Estatísticas")
+                    .changed()
+                    && !self.est.ligada
+                    && self.aba == Aba::Estatisticas
+                {
+                    self.aba = Aba::Ajustes;
+                }
+                ui.label(
+                    RichText::new("volta a ficar desligada quando o app reinicia").color(p.fraco),
+                );
+                ui.end_row();
                 ui.label("Log em disco");
                 let mut log = crate::registro::ligado();
                 if ui
@@ -1479,7 +1553,6 @@ impl App {
                 ),
                 None => "A checagem automática começa quando houver produtos ativos.".into(),
             })
-            .size(13.0)
             .color(p.fraco),
         );
         if let Some(e) = &self.ger.erro_ajustes {
@@ -1534,7 +1607,8 @@ impl App {
             .unwrap_or_default();
         egui::Grid::new("sobre")
             .num_columns(2)
-            .spacing([12.0, 8.0])
+            .min_col_width(COL_AJUSTES)
+            .spacing([12.0, 6.0])
             .show(ui, |ui| {
                 ui.label("Versão");
                 ui.label(format!(

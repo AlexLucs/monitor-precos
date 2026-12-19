@@ -1,6 +1,7 @@
 //! A janela do app (fase 3): vitrine, historico e comparar, sobre o banco da fase 2.
 //! Leituras do banco, fotos e checagem rodam em threads; a tela so recebe mensagens.
 
+pub mod estatisticas;
 pub mod formulario;
 pub mod gerenciar;
 pub mod historico;
@@ -30,6 +31,7 @@ enum Aba {
     Avisos,
     Lojas,
     Ajustes,
+    Estatisticas,
 }
 
 struct Info {
@@ -46,6 +48,7 @@ enum Msg {
     AbrirAvisos,
     /// Avisos pausados ate (unix); 0 = ligados.
     Pausa(i64),
+    Estatisticas(Result<dados::Estatisticas, String>),
 }
 
 pub struct App {
@@ -85,6 +88,8 @@ pub struct App {
     geometria_nova: Option<(String, std::time::Instant)>,
     /// Ultima exportacao (html, csv), para oferecer abrir.
     exportado: Option<(PathBuf, PathBuf)>,
+    est: estatisticas::EstadoEst,
+    iniciado: std::time::Instant,
 }
 
 /// Posicao fora de qualquer monitor (inicio escondido na bandeja).
@@ -236,6 +241,8 @@ impl App {
             geometria_salva: geometria,
             geometria_nova: None,
             exportado: None,
+            est: estatisticas::EstadoEst::default(),
+            iniciado: std::time::Instant::now(),
         };
         app.carregar(&cc.egui_ctx);
         app.carregar_ger(&cc.egui_ctx);
@@ -378,6 +385,10 @@ impl App {
                     }
                 }
                 Msg::AbrirAvisos => self.aba = Aba::Avisos,
+                Msg::Estatisticas(r) => {
+                    self.est.carregando = false;
+                    self.est.dados = Some(r);
+                }
                 Msg::Pausa(ate) => {
                     self.pausado_ate = ate;
                     if let Some(b) = &self.bandeja {
@@ -477,7 +488,11 @@ impl App {
                         (Aba::Avisos, avisos.as_str()),
                         (Aba::Lojas, "Lojas"),
                         (Aba::Ajustes, "Ajustes"),
+                        (Aba::Estatisticas, "Estatísticas"),
                     ] {
+                        if aba == Aba::Estatisticas && !self.est.ligada {
+                            continue;
+                        }
                         let ativo = self.aba == aba;
                         let t = RichText::new(nome).size(14.0).color(Color32::WHITE);
                         let t = if ativo { t.font(negrito(14.0)) } else { t };
@@ -539,7 +554,7 @@ impl App {
                     .filter_map(|c| c.quando.as_deref())
                     .max()
                     .map(modelo::data_curta)
-                    .unwrap_or_else(|| "-".into());
+                    .unwrap_or_else(|| "—".into());
                 ui.label(
                     RichText::new(format!(
                         "{} produtos · última checagem {ultima}",
@@ -769,6 +784,7 @@ impl eframe::App for App {
             sistema::esconder(self.janela);
         }
         self.receber(ctx);
+        self.icone_aviso(ctx);
         self.topo(ui, ctx);
         let p = tema::paleta(ctx);
         egui::Panel::bottom("status")
@@ -783,7 +799,7 @@ impl eframe::App for App {
                     (None, true) => "carregando…".into(),
                     _ => self.status.clone(),
                 };
-                ui.label(RichText::new(t).size(13.0).color(p.fraco));
+                ui.label(RichText::new(maiuscula(&t)).size(13.0).color(p.fraco));
             });
         egui::CentralPanel::default()
             .frame(
@@ -799,6 +815,7 @@ impl eframe::App for App {
                 Aba::Avisos => self.aba_avisos(ui, ctx, &p),
                 Aba::Lojas => self.aba_lojas(ui, ctx, &p),
                 Aba::Ajustes => self.aba_ajustes(ui, ctx, &p),
+                Aba::Estatisticas => self.aba_estatisticas(ui, ctx, &p),
             });
     }
 }
@@ -934,7 +951,7 @@ impl App {
                         }
                         fechar = true;
                     }
-                    if ui.small_button("fechar").clicked() {
+                    if ui.button("Fechar").clicked() {
                         fechar = true;
                     }
                 });
@@ -997,6 +1014,15 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(1100));
             }
         }
+    }
+}
+
+/// Primeira letra maiuscula (frases da barra de estado).
+pub fn maiuscula(t: &str) -> String {
+    let mut c = t.chars();
+    match c.next() {
+        Some(p) => p.to_uppercase().chain(c).collect(),
+        None => String::new(),
     }
 }
 
@@ -1081,6 +1107,13 @@ pub fn abrir(banco: PathBuf, bandeja: bool, unica: std::net::TcpListener) -> efr
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn primeira_maiuscula() {
+        assert_eq!(maiuscula("checagem às 11:00"), "Checagem às 11:00");
+        assert_eq!(maiuscula("érro"), "Érro");
+        assert_eq!(maiuscula(""), "");
+    }
 
     #[test]
     fn geometria_vai_e_volta() {
