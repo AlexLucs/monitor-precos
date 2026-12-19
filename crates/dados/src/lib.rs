@@ -3,6 +3,8 @@
 
 mod banco;
 mod esquema;
+mod estatisticas;
 pub mod importar;
 
 pub use banco::*;
+pub use estatisticas::{Estatisticas, Mudanca};

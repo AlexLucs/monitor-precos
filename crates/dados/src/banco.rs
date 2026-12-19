@@ -236,7 +236,7 @@ pub struct LojaGerenciar {
 
 #[derive(Debug)]
 pub struct Banco {
-    con: Connection,
+    pub(crate) con: Connection,
 }
 
 fn unidade_texto(u: Unidade) -> &'static str {

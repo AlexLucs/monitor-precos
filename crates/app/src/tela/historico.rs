@@ -162,7 +162,7 @@ fn linha_marcado(ui: &mut egui::Ui, id: egui::Id, p_texto: Color32, p_fraco: Col
     match marcado {
         Some((_, _, t)) => ui.label(RichText::new(t).font(negrito(14.0)).color(p_texto)),
         None => ui.label(
-            RichText::new("clique num ponto do gráfico para ver o preço, a data e a hora")
+            RichText::new("Clique num ponto do gráfico para ver o preço, a data e a hora")
                 .color(p_fraco),
         ),
     };

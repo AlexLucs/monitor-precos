@@ -120,7 +120,9 @@ pub fn instalar(ctx: &egui::Context) {
     }
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(12.0, 6.0);
+        s.spacing.button_padding = egui::vec2(12.0, 5.0);
+        // altura unica para botoes, campos e combos: linhas de grade alinhadas
+        s.spacing.interact_size.y = 30.0;
         // letras um pouco maiores que o padrao (12,5 -> 14,5)
         use egui::{FontId, TextStyle};
         s.text_styles = [
