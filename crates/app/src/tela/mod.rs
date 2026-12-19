@@ -43,6 +43,7 @@ struct Info {
 enum Msg {
     Vitrine(Result<(Vec<Cartao>, Info), String>),
     Series(u64, Result<HashMap<String, Vec<PontoSerie>>, String>),
+    Lojas(u64, Result<Option<dados::PrecosLojas>, String>),
     Foto(String, String),
     Ger(gerenciar::MsgG),
     Agenda(crate::agenda::Evento),
@@ -74,6 +75,10 @@ pub struct App {
     series: HashMap<String, Vec<PontoSerie>>,
     pedido_series: u64,
     chave_series: (Vec<String>, i64),
+    /// Precos por loja do produto aberto no historico.
+    lojas_prod: Option<dados::PrecosLojas>,
+    pedido_lojas: u64,
+    chave_lojas: Option<(String, Option<i64>)>,
     comparar: Vec<String>,
     ger: gerenciar::Gerenciar,
     agenda: crate::agenda::Agenda,
@@ -233,6 +238,9 @@ impl App {
             series: HashMap::new(),
             pedido_series: 0,
             chave_series: (Vec::new(), 0),
+            lojas_prod: None,
+            pedido_lojas: 0,
+            chave_lojas: None,
             comparar: Vec::new(),
             ger: gerenciar::Gerenciar::default(),
             agenda,
@@ -287,6 +295,32 @@ impl App {
                 Ok(m)
             })();
             let _ = tx.send(Msg::Series(id, r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Pede os precos por loja de um produto (checagem None = a ultima).
+    fn pedir_lojas(&mut self, ctx: &egui::Context, bc: &str, checagem: Option<i64>) {
+        let chave = Some((bc.to_string(), checagem));
+        if self.chave_lojas == chave {
+            return;
+        }
+        // outro produto: some a lista antiga ate a nova chegar
+        if self.chave_lojas.as_ref().is_none_or(|(b, _)| b != bc) {
+            self.lojas_prod = None;
+        }
+        self.chave_lojas = chave;
+        self.pedido_lojas += 1;
+        let (id, tx, banco, ctx, bc) = (
+            self.pedido_lojas,
+            self.tx.clone(),
+            self.banco.clone(),
+            ctx.clone(),
+            bc.to_string(),
+        );
+        std::thread::spawn(move || {
+            let r = Banco::abrir(&banco).and_then(|b| b.precos_lojas(&bc, checagem));
+            let _ = tx.send(Msg::Lojas(id, r));
             ctx.request_repaint();
         });
     }
@@ -357,6 +391,7 @@ impl App {
                     self.carregando = false;
                     self.erro = None;
                     self.chave_series = (Vec::new(), 0);
+                    self.chave_lojas = None;
                     self.pedir_fotos(ctx);
                 }
                 Msg::Vitrine(Err(e)) => {
@@ -368,6 +403,11 @@ impl App {
                     Err(e) => self.erro = Some(e),
                 },
                 Msg::Series(..) => {}
+                Msg::Lojas(id, r) if id == self.pedido_lojas => match r {
+                    Ok(l) => self.lojas_prod = l,
+                    Err(e) => self.erro = Some(e),
+                },
+                Msg::Lojas(..) => {}
                 Msg::Agenda(Evento::Checando(b)) => {
                     self.checando = b;
                     if b {
