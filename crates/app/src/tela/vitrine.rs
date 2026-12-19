@@ -100,7 +100,7 @@ fn cartao(
         selo(
             &pt,
             pos2(foto.left() + 6.0, foto.top() + 6.0),
-            &format!("{d}% OFF"),
+            &format!("{d}% abaixo da média"),
             VERDE,
         );
     }

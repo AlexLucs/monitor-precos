@@ -108,7 +108,8 @@ pub struct Gerenciar {
     cep: String,
     buscando_lojas: bool,
     // avisos
-    so_nao_lidos: bool,
+    /// Avisos: por padrao so os nao lidos; true mostra tambem os lidos.
+    mostrar_todos: bool,
     // ajustes
     cep_salvo: Option<String>,
     intervalo: Tempo,
@@ -1124,7 +1125,14 @@ impl App {
                 {
                     self.executar(ctx, |b| b.marcar_lido(None).map(|_| String::new()));
                 }
-                ui.checkbox(&mut self.ger.so_nao_lidos, "só não lidos");
+                let t = if self.ger.mostrar_todos {
+                    "Só não lidos"
+                } else {
+                    "Mostrar todos"
+                };
+                if ui.button(t).clicked() {
+                    self.ger.mostrar_todos = !self.ger.mostrar_todos;
+                }
             });
         });
         ui.add_space(8.0);
@@ -1139,7 +1147,7 @@ impl App {
                     .ger
                     .avisos
                     .iter()
-                    .filter(|a| !self.ger.so_nao_lidos || !a.lido);
+                    .filter(|a| self.ger.mostrar_todos || !a.lido);
                 let mut algum = false;
                 for a in lista {
                     algum = true;

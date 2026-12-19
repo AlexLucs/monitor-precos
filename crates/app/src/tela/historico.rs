@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use dados::{Cartao, PontoSerie};
 use eframe::egui::{self, Color32, RichText};
-use egui_plot::{HLine, HoverPosition, Legend, Line, LineStyle, Plot, PlotPoints, Points, Text};
+use egui_plot::{HLine, HoverPosition, Line, LineStyle, Plot, PlotPoints, Points, Text};
 use nucleo::valores::reais;
 
 use super::modelo::{Dia, data_curta, dias, por_dia, por_unidade, sigla, unidade};
@@ -143,43 +143,29 @@ pub fn mais_perto(
         .map(|(i, _)| i)
 }
 
-/// Desenha o ponto marcado (guardado na memoria da tela) dentro do grafico.
-fn desenhar_marcado(pl: &mut egui_plot::PlotUi<'_>, id: egui::Id, cor_texto: Color32) {
+/// Desenha o ponto marcado (guardado na memoria da tela) dentro do grafico. O texto
+/// fica numa linha acima do grafico (nada escrito por cima das linhas).
+fn desenhar_marcado(pl: &mut egui_plot::PlotUi<'_>, id: egui::Id, cor: Color32) {
     let marcado: Option<Alvo> = pl.ctx().data(|d| d.get_temp(id));
-    if let Some((x, y, t)) = marcado {
-        // perto do topo o rotulo vai para baixo do ponto; perto das bordas, para dentro
-        let b = pl.plot_bounds();
-        let (y0, y1) = (b.min()[1], b.max()[1]);
-        let (x0, x1) = (b.min()[0], b.max()[0]);
-        let v = if y > y0 + 0.8 * (y1 - y0) {
-            egui::Align::TOP
-        } else {
-            egui::Align::BOTTOM
-        };
-        let h = if x > x0 + 0.85 * (x1 - x0) {
-            egui::Align::RIGHT
-        } else if x < x0 + 0.15 * (x1 - x0) {
-            egui::Align::LEFT
-        } else {
-            egui::Align::Center
-        };
+    if let Some((x, y, _)) = marcado {
         pl.points(
             Points::new(String::new(), vec![[x, y]])
                 .radius(6.0)
-                .color(cor_texto),
-        );
-        pl.text(
-            Text::new(
-                String::new(),
-                [x, y].into(),
-                RichText::new(format!("  {t}  "))
-                    .color(cor_texto)
-                    .size(13.0)
-                    .strong(),
-            )
-            .anchor(egui::Align2([h, v])),
+                .color(cor),
         );
     }
+}
+
+/// Linha acima do grafico com o ponto marcado (ou a dica de clicar).
+fn linha_marcado(ui: &mut egui::Ui, id: egui::Id, p_texto: Color32, p_fraco: Color32) {
+    let marcado: Option<Alvo> = ui.ctx().data(|d| d.get_temp(id));
+    match marcado {
+        Some((_, _, t)) => ui.label(RichText::new(t).font(negrito(14.0)).color(p_texto)),
+        None => ui.label(
+            RichText::new("clique num ponto do gráfico para ver o preço, a data e a hora")
+                .color(p_fraco),
+        ),
+    };
 }
 
 /// Depois do grafico: clique perto de um ponto marca; longe desmarca.
@@ -264,6 +250,7 @@ pub fn grafico_produto(
         })
         .collect();
     let grade = cor_grade(ui);
+    linha_marcado(ui, id, p.texto, p.fraco);
     let r = Plot::new(("historico", c.barcode.clone()))
         .grid_color(grade)
         .height(ui.available_height().clamp(220.0, 340.0))
@@ -322,7 +309,7 @@ pub fn grafico_produto(
     tratar_clique(&r, id, &alvos);
 }
 
-pub fn grafico_comparar(ui: &mut egui::Ui, itens: &[(&Cartao, &[PontoSerie])]) {
+pub fn grafico_comparar(ui: &mut egui::Ui, itens: &[(&Cartao, &[PontoSerie])], p: &Paleta) {
     let agora = agora_dias();
     let id = egui::Id::unique("marcado_comparar");
     let alvos: Vec<Alvo> = itens
@@ -344,11 +331,21 @@ pub fn grafico_comparar(ui: &mut egui::Ui, itens: &[(&Cartao, &[PontoSerie])]) {
             })
         })
         .collect();
-    let cor_texto = ui.visuals().strong_text_color();
+    let cor_texto = p.texto;
     let grade = cor_grade(ui);
+    // legenda fora da area das linhas
+    ui.horizontal_wrapped(|ui| {
+        for (i, (c, _)) in itens.iter().enumerate() {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            ui.painter()
+                .circle_filled(r.center(), 5.0, CORES[i % CORES.len()]);
+            ui.label(RichText::new(&c.nome).color(p.texto));
+            ui.add_space(10.0);
+        }
+    });
+    linha_marcado(ui, id, p.texto, p.fraco);
     let r = Plot::new("comparar")
         .grid_color(grade)
-        .legend(Legend::default())
         .x_axis_formatter(|m, _| eixo_data(m.value))
         .y_axis_formatter(|m, _| format!("{:.2}", m.value).replace('.', ","))
         .label_formatter(|h| {
