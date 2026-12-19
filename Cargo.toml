@@ -4,7 +4,7 @@ members = ["crates/nucleo", "crates/mateus", "crates/dados", "crates/app"]
 exclude = ["prototipos/fase0"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version = "1.95"
 publish = false
