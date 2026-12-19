@@ -20,7 +20,7 @@ const AJUDA: &str = "Uso:
   --checar    consulta os preços, mostra o resultado e grava no banco
   --resumo    dias, checagens, menor e maior preço de cada produto no banco
   --banco     arquivo do banco (padrão: dados\\monitor-precos.db ao lado do .exe)
-  --local     CEP (ex.: 65075000) ou arquivo local.json; com banco, fica guardado nele (basta uma vez)
+  --local     CEP (ex.: 01001000) ou arquivo local.json; com banco, fica guardado nele (basta uma vez)
   --arquivo   respostas gravadas (--salvar do Python, HAR ou busca) em vez da rede
   --json      saída em JSON
   --config    modo só leitura com os arquivos do Python (nada é gravado)
@@ -146,7 +146,7 @@ fn main() -> ExitCode {
     let saida = match cmd {
         Comando::Janela(banco, bandeja) => {
             // ja aberto: a outra instancia aparece e esta sai
-            let Some(unica) = app::sistema::instancia_unica() else {
+            let app::sistema::Instancia::Primeira(unica) = app::sistema::instancia_unica() else {
                 return ExitCode::SUCCESS;
             };
             app::sistema::definir_identidade();

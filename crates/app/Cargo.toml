@@ -30,6 +30,9 @@ eframe = { version = "=0.38.1", default-features = false, features = ["default_f
 egui_plot = "=0.39.0"
 # Carregador de imagens para as fotos dos produtos (MIT/Apache).
 egui_extras = { version = "=0.38.1", default-features = false, features = ["image", "webp"] }
+# SHA-256 para conferir o .exe baixado na atualizacao com o SHA256SUMS da release
+# (MIT/Apache-2.0, RustCrypto). Alternativa sem dependencia: SHA-256 escrito a mao.
+sha2 = "=0.11.3"
 # Decodificacao de JPEG e PNG das fotos (MIT/Apache).
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 
@@ -45,8 +48,9 @@ tray-icon = { version = "=0.28.0", default-features = false }
 tauri-winrt-notification = "=0.8.1"
 # Chave HKCU\...\Run para iniciar com o Windows (MIT).
 winreg = "=0.56.0"
-# Mostrar/esconder a janela pela bandeja direto no Win32 (MIT/Apache; ja vem com tray-icon).
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# Mostrar/esconder a janela pela bandeja e o mutex de instancia unica, direto no Win32
+# (MIT/Apache; ja vem com tray-icon).
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # Alerta sonoro com arquivo wav/mp3/ogg/flac (MIT/Apache). A alternativa sem dependencia
 # (PlaySound do Win32) so toca wav, e o usuario pediu mp3.
 rodio = { version = "=0.23.0", default-features = false, features = ["playback", "wav", "mp3", "vorbis", "flac"] }

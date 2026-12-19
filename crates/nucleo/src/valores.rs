@@ -79,6 +79,25 @@ fn sem_acento(c: char) -> Option<char> {
     Some(base)
 }
 
+/// Escape de URL igual ao quote(safe="") do Python (usado no link e nos parametros).
+pub fn escapar(s: &str) -> String {
+    let mut saida = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            saida.push(b as char);
+        } else {
+            saida.push_str(&format!("%{b:02X}"));
+        }
+    }
+    saida
+}
+
+/// Codigo de barras aceito: so digitos, de 1 a 20 (granel usa codigos curtos, como 8183).
+/// Vale para tudo o que vem da rede ou do usuario antes de virar filtro ou nome de arquivo.
+pub fn codigo_valido(bc: &str) -> bool {
+    (1..=20).contains(&bc.len()) && bc.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Sem acento, minusculas e espacos colapsados.
 pub fn normalizar(t: &str) -> String {
     let s: String = t
@@ -108,7 +127,8 @@ pub fn medida_base(valor: &Value, tipo: &str) -> Option<Medida> {
         "un" | "unidade" => (Unidade::Un, 1.0),
         _ => return None,
     };
-    let v = num(valor)?;
+    // medida zero ou negativa nao serve para dividir (como o preco_unidade do Python)
+    let v = num(valor).filter(|v| *v > 0.0)?;
     Some(Medida {
         valor: v * fator,
         unidade,
@@ -135,6 +155,8 @@ mod testes {
         assert_eq!(medida_base(&json!(2), "l"), med(2.0, Unidade::L));
         assert_eq!(medida_base(&json!(1), "xx"), None);
         assert_eq!(medida_base(&json!(null), "L"), None);
+        assert_eq!(medida_base(&json!(0), "L"), None);
+        assert_eq!(medida_base(&json!(-500), "ML"), None);
     }
 
     #[test]
@@ -165,6 +187,17 @@ mod testes {
         assert_eq!(centavos(0.125), 12);
         assert_eq!(centavos(0.135), 14);
         assert_eq!(centavos(9.9), 990);
+    }
+
+    #[test]
+    fn codigo_de_barras_so_digitos() {
+        assert!(codigo_valido("7894900701517"));
+        assert!(codigo_valido("8183"));
+        assert!(!codigo_valido(""));
+        assert!(!codigo_valido("None"));
+        assert!(!codigo_valido(r"..\..\x"));
+        assert!(!codigo_valido("123 456"));
+        assert!(!codigo_valido(&"1".repeat(21)));
     }
 
     #[test]

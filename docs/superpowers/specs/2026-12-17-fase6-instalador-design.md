@@ -20,9 +20,9 @@ baixar, sem precisar do Rust.
 2. **Onde ficam os dados:**
    - Instalado: `%LOCALAPPDATA%\Monitor de Preços\` (banco, fotos, exportados).
    - Modo portátil continua: se existir a pasta `dados` ao lado do .exe (como em
-     `C:\teste-mp`), o app usa ela. Assim nada do que já existe se perde.
+     `C:\exemplo`), o app usa ela. Assim nada do que já existe se perde.
    - Na primeira abertura instalada, se não houver banco, o app oferece copiar um banco
-     existente (escolhendo a pasta), por exemplo o de `C:\teste-mp\dados`.
+     existente (escolhendo a pasta), por exemplo o de `C:\exemplo\dados`.
 3. **Versões pelo GitHub Actions:** botão "Run workflow" com o número da versão gera uma
    Release (privada, no repositório) com o instalador e o .exe portátil. A versão aparece
    no app (Ajustes → "Sobre").

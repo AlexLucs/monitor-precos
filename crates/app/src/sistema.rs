@@ -6,32 +6,81 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
-/// Porta local para garantir uma instancia so: a segunda pede para a primeira aparecer.
+/// Porta local preferida para o pedido "mostrar" da segunda instancia.
 const PORTA_UNICA: u16 = 47_613;
 #[cfg_attr(not(windows), allow(dead_code))]
 const NOME_RUN: &str = "MonitorPrecos";
 pub const ARG_BANDEJA: &str = "--bandeja";
 /// Identidade do app no Windows (a mesma gravada no atalho pelo instalador).
 pub const AUMID: &str = "AlexLucs.MonitorPrecos";
+const PEDIDO_MOSTRAR: &[u8] = b"mostrar";
 
 /// Icone n x n (RGBA) para a janela e a bandeja.
 pub fn icone_rgba() -> (Vec<u8>, u32) {
     (crate::icone::desenhar(64), 64)
 }
 
-/// Tenta ser a unica instancia. Some(listener) = somos a primeira; None = ja havia uma
-/// (e ela foi avisada para aparecer).
-pub fn instancia_unica() -> Option<TcpListener> {
-    match TcpListener::bind(("127.0.0.1", PORTA_UNICA)) {
-        Ok(l) => Some(l),
-        Err(_) => {
-            if let Ok(mut s) = TcpStream::connect_timeout(
-                &([127, 0, 0, 1], PORTA_UNICA).into(),
-                Duration::from_secs(2),
-            ) {
-                let _ = s.write_all(b"mostrar");
+/// Arquivo onde a primeira instancia anota a porta em uso (quando nao e a preferida).
+fn arquivo_porta() -> std::path::PathBuf {
+    std::env::temp_dir().join("monitor-precos-porta.txt")
+}
+
+/// Avisa a instancia ja aberta para aparecer: porta anotada primeiro, depois a preferida.
+fn pedir_para_mostrar() {
+    let anotada = std::fs::read_to_string(arquivo_porta())
+        .ok()
+        .and_then(|t| t.trim().parse::<u16>().ok());
+    for porta in anotada.into_iter().chain([PORTA_UNICA]) {
+        if let Ok(mut s) =
+            TcpStream::connect_timeout(&([127, 0, 0, 1], porta).into(), Duration::from_secs(2))
+            && s.write_all(PEDIDO_MOSTRAR).is_ok()
+        {
+            return;
+        }
+    }
+}
+
+/// Porta para ouvir a segunda instancia: a preferida; se outro programa a usa, uma porta
+/// livre qualquer, anotada em `arquivo_porta()`. None = nenhuma (o app abre assim mesmo).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ouvir_porta() -> Option<TcpListener> {
+    if let Ok(l) = TcpListener::bind(("127.0.0.1", PORTA_UNICA)) {
+        let _ = std::fs::remove_file(arquivo_porta());
+        return Some(l);
+    }
+    let l = TcpListener::bind(("127.0.0.1", 0)).ok()?;
+    let porta = l.local_addr().ok()?.port();
+    let _ = std::fs::write(arquivo_porta(), porta.to_string());
+    Some(l)
+}
+
+/// Resultado da checagem de instancia unica.
+pub enum Instancia {
+    /// Somos a primeira; o listener (se houver) recebe os pedidos "mostrar".
+    Primeira(Option<TcpListener>),
+    /// Ja havia uma (e ela foi avisada para aparecer).
+    JaAberta,
+}
+
+/// Quem decide se ja ha uma instancia e um mutex nomeado do Windows (nao depende de porta);
+/// a porta so leva o pedido "mostrar". Fora do Windows, a propria porta decide.
+pub fn instancia_unica() -> Instancia {
+    #[cfg(windows)]
+    {
+        if win::ja_aberta() {
+            pedir_para_mostrar();
+            return Instancia::JaAberta;
+        }
+        Instancia::Primeira(ouvir_porta())
+    }
+    #[cfg(not(windows))]
+    {
+        match TcpListener::bind(("127.0.0.1", PORTA_UNICA)) {
+            Ok(l) => Instancia::Primeira(Some(l)),
+            Err(_) => {
+                pedir_para_mostrar();
+                Instancia::JaAberta
             }
-            None
         }
     }
 }
@@ -44,7 +93,7 @@ pub fn ouvir_instancias(l: TcpListener, ao_mostrar: impl Fn() + Send + 'static) 
             let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
             let mut b = [0u8; 16];
             if let Ok(n) = s.read(&mut b)
-                && &b[..n] == b"mostrar"
+                && &b[..n] == PEDIDO_MOSTRAR
             {
                 ao_mostrar();
             }
@@ -66,6 +115,19 @@ mod win {
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
 
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    /// Cria o mutex nomeado da sessao; true se ele ja existia (outra instancia aberta).
+    /// O handle fica aberto ate o processo sair, quando o Windows o libera.
+    pub fn ja_aberta() -> bool {
+        use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let nome = largo(&format!("Local\\{}", super::AUMID));
+        // SAFETY: nome termina em zero e vive durante a chamada; sem atributos de seguranca.
+        unsafe {
+            let h = CreateMutexW(std::ptr::null(), 0, nome.as_ptr());
+            !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS
+        }
+    }
 
     pub fn janela(cc: &eframe::CreationContext<'_>) -> Janela {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -136,8 +198,12 @@ mod win {
 
     /// Abre um endereco no navegador padrao.
     pub fn abrir_url(u: &str) {
+        // so http(s): o url.dll abriria tambem arquivos e programas
+        let Some(u) = nucleo::hit::url_http(u) else {
+            return;
+        };
         let _ = std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", u])
+            .args(["url.dll,FileProtocolHandler", &u])
             .spawn();
     }
 

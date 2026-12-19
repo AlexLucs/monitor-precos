@@ -237,6 +237,8 @@ pub struct LojaGerenciar {
 #[derive(Debug)]
 pub struct Banco {
     pub(crate) con: Connection,
+    /// Arquivo do banco; None = em memoria (testes).
+    caminho: Option<std::path::PathBuf>,
 }
 
 fn unidade_texto(u: Unidade) -> &'static str {
@@ -256,25 +258,62 @@ fn unidade_de(s: &str) -> Option<Unidade> {
     }
 }
 
+/// Copias de seguranca guardadas por motivo (as mais antigas saem).
+const COPIAS_MANTIDAS: usize = 3;
+
+/// Versao do esquema lida sem transacao (0 = banco novo, sem a tabela meta).
+fn versao_em(con: &Connection) -> Res<usize> {
+    let existe: bool = con
+        .query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(erro)?;
+    if !existe {
+        return Ok(0);
+    }
+    Ok(meta_em(con, "versao")?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0))
+}
+
 impl Banco {
     pub fn abrir(caminho: &Path) -> Res<Banco> {
         if let Some(pasta) = caminho.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(pasta).map_err(|e| format!("{}: {e}", pasta.display()))?;
         }
         let con = Connection::open(caminho).map_err(erro)?;
-        Banco::preparar(con)
+        // WAL: leitores (tela) e o gravador (checagem) nao se bloqueiam
+        con.pragma_update(None, "journal_mode", "WAL")
+            .map_err(erro)?;
+        con.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(erro)?;
+        Banco::preparar(con, Some(caminho.to_path_buf()))
     }
 
     pub fn em_memoria() -> Res<Banco> {
-        Banco::preparar(Connection::open_in_memory().map_err(erro)?)
+        Banco::preparar(Connection::open_in_memory().map_err(erro)?, None)
     }
 
-    fn preparar(con: Connection) -> Res<Banco> {
-        con.busy_timeout(Duration::from_secs(3)).map_err(erro)?;
+    fn preparar(con: Connection, caminho: Option<std::path::PathBuf>) -> Res<Banco> {
+        con.busy_timeout(Duration::from_secs(5)).map_err(erro)?;
         con.execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(erro)?;
-        let mut b = Banco { con };
-        b.migrar()?;
+        let mut b = Banco { con, caminho };
+        // so pega a trava de escrita quando ha migracao pendente
+        let versao = versao_em(&b.con)?;
+        if versao > MIGRACOES.len() {
+            return Err(format!(
+                "banco criado por uma versão mais nova do app (esquema {versao})"
+            ));
+        }
+        if versao < MIGRACOES.len() {
+            if versao > 0 {
+                b.copia_de_seguranca(&format!("antes-esquema-{}", MIGRACOES.len()))?;
+            }
+            b.migrar()?;
+        }
         Ok(b)
     }
 
@@ -285,6 +324,7 @@ impl Banco {
             .map_err(erro)?;
         t.execute_batch("CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT);")
             .map_err(erro)?;
+        // relida dentro da trava: outra conexao pode ter migrado antes
         let versao: usize = meta_em(&t, "versao")?
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
@@ -298,6 +338,65 @@ impl Banco {
             gravar_meta_em(&t, "versao", &(i + 1).to_string())?;
         }
         t.commit().map_err(erro)
+    }
+
+    /// Copia do banco inteiro (VACUUM INTO) em `copias/` ao lado dele, antes de uma mudanca
+    /// que nao tem volta. Guarda as COPIAS_MANTIDAS mais novas de cada motivo.
+    /// Banco em memoria: nada a copiar (None).
+    pub fn copia_de_seguranca(&self, motivo: &str) -> Res<Option<std::path::PathBuf>> {
+        let Some(caminho) = &self.caminho else {
+            return Ok(None);
+        };
+        let pasta = caminho
+            .parent()
+            .map(|p| p.join("copias"))
+            .unwrap_or_else(|| std::path::PathBuf::from("copias"));
+        std::fs::create_dir_all(&pasta).map_err(|e| format!("{}: {e}", pasta.display()))?;
+        let motivo: String = motivo
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let quando = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let prefixo = format!("copia-{motivo}-");
+        let destino = pasta.join(format!("{prefixo}{quando}.db"));
+        let texto = destino.to_string_lossy().to_string();
+        self.con
+            .execute("VACUUM INTO ?1", [&texto])
+            .map_err(|e| format!("cópia de segurança: {e}"))?;
+        // as mais antigas do mesmo motivo saem (o nome termina no horario)
+        let mut antigas: Vec<std::path::PathBuf> = std::fs::read_dir(&pasta)
+            .map(|l| {
+                l.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with(&prefixo) && n.ends_with(".db"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        antigas.sort_by_key(|p| {
+            p.file_stem()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.rsplit('-').next())
+                .and_then(|n| n.parse::<u128>().ok())
+                .unwrap_or(0)
+        });
+        let sobra = antigas.len().saturating_sub(COPIAS_MANTIDAS);
+        for p in antigas.into_iter().take(sobra) {
+            let _ = std::fs::remove_file(p);
+        }
+        Ok(Some(destino))
     }
 
     pub fn versao(&self) -> Res<usize> {
@@ -729,6 +828,9 @@ impl Banco {
 
     /// Novo produto no fim da lista. Produto removido sem apagar o historico volta.
     pub fn adicionar_produto(&mut self, p: &ProdutoDb, foto: Option<&str>) -> Res<()> {
+        if !nucleo::valores::codigo_valido(&p.barcode) {
+            return Err(format!("código de barras inválido: {}", p.barcode));
+        }
         let t = self.escrita()?;
         let existe: Option<bool> = t
             .query_row(
@@ -824,6 +926,9 @@ impl Banco {
     /// Remove o produto da lista. Com `apagar_historico`, apaga checagens, precos, campanhas,
     /// avisos e estado dele; sem, o historico fica (e volta se o produto for adicionado de novo).
     pub fn remover_produto(&mut self, barcode: &str, apagar_historico: bool) -> Res<()> {
+        if apagar_historico {
+            self.copia_de_seguranca("antes-de-apagar")?;
+        }
         let t = self.escrita()?;
         if apagar_historico {
             for sql in [
@@ -923,22 +1028,10 @@ impl Banco {
                  WHERE (?1 = 0 OR a.lido = 0) ORDER BY a.id DESC LIMIT ?2",
             )
             .map_err(erro)?;
-        s.query_map(params![so_nao_lidos, limite], |r| {
-            Ok(AvisoDb {
-                id: r.get(0)?,
-                barcode: r.get(1)?,
-                nome: r.get(2)?,
-                quando: r.get(3)?,
-                tipo: r.get(4)?,
-                anterior: r.get(5)?,
-                novo: r.get(6)?,
-                texto: r.get(7)?,
-                lido: r.get(8)?,
-            })
-        })
-        .map_err(erro)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(erro)
+        s.query_map(params![so_nao_lidos, limite], ler_aviso)
+            .map_err(erro)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(erro)
     }
 
     pub fn nao_lidos(&self) -> Res<i64> {
@@ -981,39 +1074,39 @@ impl Banco {
 
     /// Avisos ainda nao mostrados no Windows (nem lidos), mais antigos primeiro.
     pub fn avisos_pendentes(&self) -> Res<Vec<AvisoDb>> {
-        let mut v = self.avisos(true, 1000)?;
-        let ids: Vec<i64> = {
-            let mut s = self
-                .con
-                .prepare("SELECT id FROM avisos WHERE notificado = 0")
-                .map_err(erro)?;
-            s.query_map([], |r| r.get(0))
-                .map_err(erro)?
-                .collect::<Result<_, _>>()
-                .map_err(erro)?
-        };
-        v.retain(|a| ids.contains(&a.id));
-        v.reverse();
-        Ok(v)
+        let mut s = self
+            .con
+            .prepare(
+                "SELECT a.id, a.barcode, coalesce(p.nome, a.barcode), a.quando, a.tipo, a.anterior,
+                        a.novo, a.texto, a.lido
+                 FROM avisos a LEFT JOIN produtos p ON p.barcode = a.barcode
+                 WHERE a.lido = 0 AND a.notificado = 0 ORDER BY a.id",
+            )
+            .map_err(erro)?;
+        s.query_map([], ler_aviso)
+            .map_err(erro)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(erro)
     }
 
-    /// Marca avisos como mostrados no Windows; None = todos.
-    pub fn marcar_notificados(&self, ids: Option<&[i64]>) -> Res<()> {
+    /// Marca avisos como mostrados no Windows (uma transacao); None = todos.
+    pub fn marcar_notificados(&mut self, ids: Option<&[i64]>) -> Res<()> {
+        let t = self.escrita()?;
         match ids {
             None => {
-                self.con
-                    .execute("UPDATE avisos SET notificado = 1 WHERE notificado = 0", [])
+                t.execute("UPDATE avisos SET notificado = 1 WHERE notificado = 0", [])
                     .map_err(erro)?;
             }
             Some(ids) => {
+                let mut s = t
+                    .prepare("UPDATE avisos SET notificado = 1 WHERE id = ?1")
+                    .map_err(erro)?;
                 for id in ids {
-                    self.con
-                        .execute("UPDATE avisos SET notificado = 1 WHERE id = ?1", [id])
-                        .map_err(erro)?;
+                    s.execute([id]).map_err(erro)?;
                 }
             }
         }
-        Ok(())
+        t.commit().map_err(erro)
     }
 
     pub(crate) fn escrita(&mut self) -> Res<Transaction<'_>> {
@@ -1021,6 +1114,21 @@ impl Banco {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(erro)
     }
+}
+
+/// Linha de aviso nas colunas id, barcode, nome, quando, tipo, anterior, novo, texto, lido.
+fn ler_aviso(r: &rusqlite::Row<'_>) -> rusqlite::Result<AvisoDb> {
+    Ok(AvisoDb {
+        id: r.get(0)?,
+        barcode: r.get(1)?,
+        nome: r.get(2)?,
+        quando: r.get(3)?,
+        tipo: r.get(4)?,
+        anterior: r.get(5)?,
+        novo: r.get(6)?,
+        texto: r.get(7)?,
+        lido: r.get(8)?,
+    })
 }
 
 pub(crate) fn meta_em(t: &Connection, chave: &str) -> Res<Option<String>> {
@@ -1413,6 +1521,74 @@ mod testes {
         for t in ["checagens", "resultados", "estado_produto"] {
             assert_eq!(b.contar(t).expect("conta"), 0, "{t}");
         }
+    }
+
+    #[test]
+    fn wal_e_copia_antes_de_migrar_e_de_apagar() {
+        let pasta = std::env::temp_dir().join(format!("dados-copia-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        let arq = pasta.join("c.db");
+        {
+            let b = Banco::abrir(&arq).expect("novo");
+            let modo: String = b
+                .con
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .expect("modo");
+            assert_eq!(modo, "wal");
+            // banco novo: nada a copiar
+            assert!(!pasta.join("copias").exists());
+        }
+        // banco no esquema 1, como um app antigo deixaria
+        let _ = std::fs::remove_file(&arq);
+        {
+            let c = Connection::open(&arq).expect("antigo");
+            c.execute_batch(MIGRACOES[0]).expect("esquema 1");
+            c.execute_batch(
+                "CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT);
+                 INSERT INTO meta VALUES ('versao', '1');",
+            )
+            .expect("meta");
+        }
+        let b = Banco::abrir(&arq).expect("migra");
+        assert_eq!(b.versao().expect("v"), MIGRACOES.len());
+        let copias = || -> Vec<String> {
+            std::fs::read_dir(pasta.join("copias"))
+                .map(|l| {
+                    l.flatten()
+                        .map(|e| e.file_name().to_string_lossy().to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(copias().len(), 1, "copia antes da migracao");
+        // a copia abre e tem o esquema antigo
+        let c = Connection::open(pasta.join("copias").join(&copias()[0])).expect("copia");
+        let v: String = c
+            .query_row("SELECT valor FROM meta WHERE chave = 'versao'", [], |r| {
+                r.get(0)
+            })
+            .expect("v");
+        assert_eq!(v, "1");
+        drop(c);
+        // reabrir sem migracao pendente nao copia de novo
+        drop(Banco::abrir(&arq).expect("reabre"));
+        assert_eq!(copias().len(), 1);
+        // apagar historico copia; guarda so as 3 mais novas por motivo
+        let mut b = b;
+        for _ in 0..5 {
+            b.remover_produto("x", true).expect("remove");
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        let apagar = copias()
+            .iter()
+            .filter(|n| n.contains("antes-de-apagar"))
+            .count();
+        assert_eq!(apagar, COPIAS_MANTIDAS);
+        // remover sem apagar historico nao copia
+        b.remover_produto("y", false).expect("remove");
+        assert_eq!(copias().len(), 1 + COPIAS_MANTIDAS);
+        drop(b);
+        let _ = std::fs::remove_dir_all(&pasta);
     }
 
     #[test]
