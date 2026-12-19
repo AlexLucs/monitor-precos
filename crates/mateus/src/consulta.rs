@@ -5,9 +5,11 @@
 //!
 //! Todos os POSTs passam pela fila (limite, jitter, teto por minuto).
 
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use nucleo::hit::Hit;
+use nucleo::valores::escapar;
 use serde_json::{Value, json};
 
 use crate::constantes::{
@@ -38,19 +40,6 @@ pub struct Etapas {
     pub repetidas: usize,
     pub pedidos: usize,
     pub erros: usize,
-}
-
-/// Escape de URL igual ao quote(safe="") do Python.
-fn escapar(s: &str) -> String {
-    let mut saida = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            saida.push(b as char);
-        } else {
-            saida.push_str(&format!("%{b:02X}"));
-        }
-    }
-    saida
 }
 
 /// Parametros de busca, no formato do params_busca do Python. `filtros`: ligados por OU.
@@ -111,27 +100,27 @@ pub fn por_codigo(
 ) -> (Vec<ResultadoLoja>, Etapas) {
     let mut saida: Vec<Option<ResultadoLoja>> = vec![None; pedidos.len()];
     let mut et = Etapas::default();
-    let mut codigos: Vec<&str> = Vec::new();
+    // posicao de cada codigo na ordem em que aparece (define o bloco de 20)
+    let mut posicao: HashMap<&str, usize> = HashMap::new();
     for p in pedidos {
-        if !codigos.contains(&p.barcode.as_str()) {
-            codigos.push(&p.barcode);
-        }
+        let n = posicao.len();
+        posicao.entry(p.barcode.as_str()).or_insert(n);
     }
-    let bloco_de =
-        |bc: &str| codigos.iter().position(|c| *c == bc).unwrap_or(0) / MAX_CODIGOS_GRUPO;
+    let bloco_de = |bc: &str| posicao.get(bc).copied().unwrap_or(0) / MAX_CODIGOS_GRUPO;
     let mut grupos: Vec<Grupo> = Vec::new();
+    let mut grupo_de: HashMap<(usize, &str), usize> = HashMap::new();
     for (i, p) in pedidos.iter().enumerate() {
         let b = bloco_de(&p.barcode);
-        match grupos
-            .iter_mut()
-            .find(|g| g.bloco == b && g.loja == p.market_id)
-        {
-            Some(g) => g.indices.push(i),
-            None => grupos.push(Grupo {
-                bloco: b,
-                loja: p.market_id.clone(),
-                indices: vec![i],
-            }),
+        match grupo_de.get(&(b, p.market_id.as_str())) {
+            Some(&g) => grupos[g].indices.push(i),
+            None => {
+                grupo_de.insert((b, p.market_id.as_str()), grupos.len());
+                grupos.push(Grupo {
+                    bloco: b,
+                    loja: p.market_id.clone(),
+                    indices: vec![i],
+                });
+            }
         }
     }
 
@@ -173,7 +162,7 @@ pub fn por_codigo(
             let corpo = json!({"requests": requests, "market_priority": {"market_ids": lojas}, "service": SERVICO});
             cliente.requisitar(Metodo::Post, CAMINHO_LOTE, Some(&corpo), prazo)
         });
-        let mut resolvidos: Vec<usize> = Vec::new();
+        let mut resolvidos: HashSet<usize> = HashSet::new();
         for (gi, r) in tarefas.iter().zip(respostas) {
             et.pedidos += 1;
             if !r.ok {
@@ -193,7 +182,7 @@ pub fn por_codigo(
                 let Some(hits) = hits_ou_none(res) else {
                     continue;
                 };
-                resolvidos.push(i);
+                resolvidos.insert(i);
                 let g = &grupos[i];
                 let cods: Vec<&str> = g
                     .indices

@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::valores::{Medida, Unidade, medida_base, num};
+use crate::valores::{Medida, Unidade, escapar, medida_base, num};
 
 /// Campanha ativa no produto (campaignsData nao vazio).
 #[derive(Debug, Clone, PartialEq)]
@@ -192,18 +192,6 @@ pub fn url_http(u: &str) -> Option<String> {
     let u = u.trim();
     let l = u.to_ascii_lowercase();
     (l.starts_with("http://") || l.starts_with("https://")).then(|| u.to_string())
-}
-
-fn escapar(s: &str) -> String {
-    let mut saida = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            saida.push(b as char);
-        } else {
-            saida.push_str(&format!("%{b:02X}"));
-        }
-    }
-    saida
 }
 
 pub const URL_PRODUTO: &str = "https://mateusmais.com.br/produtos/";

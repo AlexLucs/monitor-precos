@@ -45,7 +45,11 @@ fn esc(t: &str) -> String {
 pub fn csv(series: &[Serie], unidade: &str) -> String {
     let mut t = format!("produto;codigo;data_hora;menor_preco ({unidade})\n");
     for s in series {
-        let nome = s.nome.replace(['"', ';'], " ");
+        let mut nome = s.nome.replace(['"', ';', '\n', '\r'], " ");
+        // nome que comeca com = + - @ viraria formula no Excel
+        if nome.starts_with(['=', '+', '-', '@']) {
+            nome.insert(0, '\'');
+        }
         for (q, v) in &s.pontos {
             let preco = v.map(reais).unwrap_or_else(|| "sem estoque".into());
             t.push_str(&format!("{nome};{};{};{preco}\n", s.barcode, data_hora(q)));
@@ -314,6 +318,18 @@ mod testes {
         assert_eq!(l[1], "Leite <Integral>;789;01/12/2026 08:00;5,99");
         assert_eq!(l[3], "Leite <Integral>;789;03/12/2026 14:00;sem estoque");
         assert_eq!(l.len(), 5);
+    }
+
+    #[test]
+    fn csv_nao_vira_formula() {
+        let mut s = serie();
+        s.nome = "=HYPERLINK(\"x\")".into();
+        let t = csv(&[s], "un");
+        assert!(
+            t.lines()
+                .nth(1)
+                .is_some_and(|l| l.starts_with("'=HYPERLINK( x )"))
+        );
     }
 
     #[test]

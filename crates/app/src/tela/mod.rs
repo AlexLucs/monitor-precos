@@ -6,6 +6,7 @@ pub mod formulario;
 pub mod gerenciar;
 pub mod historico;
 pub mod modelo;
+mod paineis;
 pub mod tema;
 pub mod vitrine;
 
@@ -146,7 +147,7 @@ impl App {
     pub fn novo(
         cc: &eframe::CreationContext<'_>,
         banco: PathBuf,
-        unica: std::net::TcpListener,
+        unica: Option<std::net::TcpListener>,
         bandeja_inicio: bool,
         geometria: String,
     ) -> App {
@@ -156,10 +157,12 @@ impl App {
         let (tx, rx) = channel();
         let janela = sistema::janela(cc);
         let ctx = cc.egui_ctx.clone();
-        sistema::ouvir_instancias(unica, move || {
-            sistema::mostrar(janela);
-            ctx.request_repaint();
-        });
+        if let Some(unica) = unica {
+            sistema::ouvir_instancias(unica, move || {
+                sistema::mostrar(janela);
+                ctx.request_repaint();
+            });
+        }
         let (tx_a, ctx_a) = (tx.clone(), cc.egui_ctx.clone());
         let (tx_n, ctx_n) = (tx.clone(), cc.egui_ctx.clone());
         let agenda = Agenda::iniciar(
@@ -305,6 +308,8 @@ impl App {
             .cartoes
             .iter()
             .filter(|c| !self.fotos_pedidas.contains(&c.barcode))
+            // o codigo vira nome de arquivo: so digitos
+            .filter(|c| nucleo::valores::codigo_valido(&c.barcode))
             .filter_map(|c| c.foto.clone().map(|f| (c.barcode.clone(), f)))
             .collect();
         if faltam.is_empty() {
@@ -318,13 +323,16 @@ impl App {
             let cliente = mateus::http::Cliente::novo("");
             for (bc, url) in faltam {
                 let ext = extensao(&url);
-                let arquivo = pasta.join(format!("{bc}.{ext}"));
+                // o nome leva um resumo da URL: foto nova no site = arquivo novo no cache
+                let nome = format!("{bc}-{:016x}.{ext}", resumo_url(&url));
+                let arquivo = pasta.join(&nome);
                 let bytes = match std::fs::read(&arquivo) {
                     Ok(b) => b,
                     Err(_) => {
                         match cliente.baixar(&url, 3 * 1024 * 1024, Duration::from_secs(15)) {
                             Ok(b) => {
                                 let _ = std::fs::create_dir_all(&pasta);
+                                apagar_fotos_antigas(&pasta, &bc, &nome);
                                 let _ = std::fs::write(&arquivo, &b);
                                 b
                             }
@@ -332,7 +340,7 @@ impl App {
                         }
                     }
                 };
-                let uri = format!("bytes://foto/{bc}.{ext}");
+                let uri = format!("bytes://foto/{nome}");
                 ctx.include_bytes(uri.clone(), bytes);
                 let _ = tx.send(Msg::Foto(bc, uri));
                 ctx.request_repaint();
@@ -537,217 +545,6 @@ impl App {
                 });
             });
     }
-
-    fn produtos(&mut self, ui: &mut egui::Ui, p: &tema::Paleta) {
-        let mut lista = filtrar(&self.cartoes, &self.busca);
-        ordenar(&mut lista, self.ordem);
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("Produtos monitorados")
-                        .font(negrito(20.0))
-                        .color(p.texto),
-                );
-                let ultima = self
-                    .cartoes
-                    .iter()
-                    .filter_map(|c| c.quando.as_deref())
-                    .max()
-                    .map(modelo::data_curta)
-                    .unwrap_or_else(|| "—".into());
-                ui.label(
-                    RichText::new(format!(
-                        "{} produtos · última checagem {ultima}",
-                        self.cartoes.len()
-                    ))
-                    .color(p.fraco),
-                );
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("ordem")
-                    .selected_text(format!("Ordenar: {}", self.ordem.texto()))
-                    .show_ui(ui, |ui| {
-                        for o in Ordem::TODAS {
-                            ui.selectable_value(&mut self.ordem, o, o.texto());
-                        }
-                    });
-            });
-        });
-        ui.add_space(10.0);
-        if self.cartoes.is_empty() && !self.carregando {
-            ui.label(
-                RichText::new(
-                    "Nenhum produto ainda. Escolha as lojas na aba Lojas e adicione produtos na aba\n\
-                     Cadastro (ou importe os dados do script Python com monitor-precos --importar <pasta>).",
-                )
-                .color(p.fraco),
-            );
-            return;
-        }
-        let fotos = &self.fotos;
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                if let Some(bc) = vitrine::grade(ui, &lista, p, fotos) {
-                    self.selecionado = Some(bc);
-                    self.aba = Aba::Historico;
-                }
-            });
-    }
-
-    fn lista_lateral(&mut self, ui: &mut egui::Ui, multipla: bool) {
-        let mut lista = filtrar(&self.cartoes, &self.busca);
-        ordenar(&mut lista, Ordem::Nome);
-        let un_ref = self
-            .comparar
-            .first()
-            .and_then(|b| self.cartoes.iter().find(|c| &c.barcode == b))
-            .and_then(unidade);
-        egui::ScrollArea::vertical()
-            .id_salt(("lista", multipla))
-            .show(ui, |ui| {
-                for c in lista {
-                    if multipla {
-                        let marcado = self.comparar.contains(&c.barcode);
-                        let pode = marcado
-                            || (self.comparar.len() < 8
-                                && (un_ref.is_none() || unidade(c) == un_ref));
-                        let mut m = marcado;
-                        let r = ui.add_enabled(pode, egui::Checkbox::new(&mut m, &c.nome));
-                        let r = if pode {
-                            r
-                        } else {
-                            r.on_disabled_hover_text("até 8 produtos, todos da mesma unidade")
-                        };
-                        if r.changed() {
-                            if m {
-                                self.comparar.push(c.barcode.clone());
-                            } else {
-                                self.comparar.retain(|b| b != &c.barcode);
-                            }
-                        }
-                    } else if ui
-                        .selectable_label(
-                            self.selecionado.as_deref() == Some(c.barcode.as_str()),
-                            &c.nome,
-                        )
-                        .clicked()
-                    {
-                        self.selecionado = Some(c.barcode.clone());
-                    }
-                }
-            });
-    }
-
-    fn controles(&mut self, ui: &mut egui::Ui, escala: bool) {
-        ui.horizontal(|ui| {
-            for (d, nome) in historico::PERIODOS {
-                ui.selectable_value(&mut self.periodo, d, nome);
-            }
-            if escala {
-                ui.separator();
-                ui.selectable_value(&mut self.por_unidade, false, "Preço");
-                ui.selectable_value(&mut self.por_unidade, true, "R$ por unidade");
-            }
-        });
-    }
-
-    fn historico(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &tema::Paleta) {
-        if self.selecionado.is_none() {
-            self.selecionado = self.cartoes.first().map(|c| c.barcode.clone());
-        }
-        egui::Panel::left("lista_hist")
-            .resizable(false)
-            .exact_size(220.0)
-            .show(ui, |ui| self.lista_lateral(ui, false));
-        let Some(bc) = self.selecionado.clone() else {
-            return;
-        };
-        let Some(c) = self.cartoes.iter().find(|c| c.barcode == bc).cloned() else {
-            return;
-        };
-        self.pedir_series(ctx, vec![bc.clone()]);
-        ui.label(RichText::new(&c.nome).font(negrito(20.0)).color(p.texto));
-        self.controles(ui, true);
-        let serie = self.series.get(&bc).cloned().unwrap_or_default();
-        ui.horizontal(|ui| {
-            if ui
-                .button("Exportar")
-                .on_hover_text("grava o gráfico em .html e os pontos em .csv")
-                .clicked()
-            {
-                let un = if self.por_unidade {
-                    format!("R$/{}", unidade(&c).map(modelo::sigla).unwrap_or("un"))
-                } else {
-                    "R$".into()
-                };
-                let s = vec![serie_exportar(&c, &serie, self.por_unidade)];
-                let alvo = c.alvo.and_then(|a| {
-                    if self.por_unidade {
-                        modelo::por_unidade(&c, a)
-                    } else {
-                        Some(a)
-                    }
-                });
-                self.exportar(&c.nome, &un, &s, alvo);
-            }
-            ui.label(RichText::new(format!("{} checagens no período", serie.len())).color(p.fraco));
-        });
-        self.aviso_exportado(ui, p);
-        historico::grafico_produto(ui, &c, &serie, self.por_unidade, p);
-        ui.add_space(8.0);
-        historico::tabela(ui, &c, &serie, p);
-    }
-
-    fn comparar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &tema::Paleta) {
-        egui::Panel::left("lista_comp")
-            .resizable(false)
-            .exact_size(240.0)
-            .show(ui, |ui| {
-                ui.label(RichText::new("Até 8 produtos da mesma unidade").color(p.fraco));
-                self.lista_lateral(ui, true)
-            });
-        ui.label(
-            RichText::new("Comparar (R$ por unidade)")
-                .font(negrito(20.0))
-                .color(p.texto),
-        );
-        self.controles(ui, false);
-        ui.horizontal(|ui| {
-            if !self.comparar.is_empty()
-                && ui
-                    .button("Exportar")
-                    .on_hover_text("grava o gráfico em .html e os pontos em .csv")
-                    .clicked()
-            {
-                let s: Vec<crate::exportar::Serie> = self
-                    .comparar
-                    .iter()
-                    .filter_map(|b| {
-                        let c = self.cartoes.iter().find(|c| &c.barcode == b)?;
-                        let pts = self.series.get(b).map(Vec::as_slice).unwrap_or(&[]);
-                        Some(serie_exportar(c, pts, true))
-                    })
-                    .collect();
-                self.exportar("Comparação", "R$ por unidade", &s, None);
-            }
-        });
-        self.aviso_exportado(ui, p);
-        if self.comparar.is_empty() {
-            ui.label(RichText::new("Marque os produtos na lista ao lado.").color(p.fraco));
-            return;
-        }
-        self.pedir_series(ctx, self.comparar.clone());
-        let itens: Vec<(&Cartao, &[PontoSerie])> = self
-            .comparar
-            .iter()
-            .filter_map(|b| {
-                let c = self.cartoes.iter().find(|c| &c.barcode == b)?;
-                Some((c, self.series.get(b).map(Vec::as_slice).unwrap_or(&[])))
-            })
-            .collect();
-        historico::grafico_comparar(ui, &itens, p);
-    }
 }
 
 impl eframe::App for App {
@@ -839,6 +636,29 @@ fn pasta_fotos(banco: &Path) -> PathBuf {
 }
 
 /// Extensao da foto pela URL (sem consulta); jpg se nao souber.
+/// FNV-1a de 64 bits da URL da foto (estavel entre versoes; sem dependencia).
+pub fn resumo_url(url: &str) -> u64 {
+    url.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Apaga do cache as fotos anteriores do produto (`<bc>.<ext>` ou `<bc>-<resumo>.<ext>`).
+fn apagar_fotos_antigas(pasta: &Path, bc: &str, atual: &str) {
+    let Ok(lista) = std::fs::read_dir(pasta) else {
+        return;
+    };
+    for e in lista.flatten() {
+        let n = e.file_name().to_string_lossy().to_string();
+        let do_produto = n
+            .strip_prefix(bc)
+            .is_some_and(|r| r.starts_with('.') || r.starts_with('-'));
+        if do_produto && n != atual {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 pub fn extensao(url: &str) -> &'static str {
     let caminho = url
         .split(['?', '#'])
@@ -1001,8 +821,10 @@ impl App {
                     self.geometria_nova = None;
                     let banco = self.banco.clone();
                     std::thread::spawn(move || {
-                        if let Ok(b) = Banco::abrir(&banco) {
-                            let _ = b.gravar_meta(META_JANELA, &t);
+                        if let Err(e) =
+                            Banco::abrir(&banco).and_then(|b| b.gravar_meta(META_JANELA, &t))
+                        {
+                            crate::registro::erro(&format!("gravar posição da janela: {e}"));
                         }
                     });
                 } else {
@@ -1039,7 +861,11 @@ pub fn texto_dica(proxima: Option<i64>, nao_lidos: i64) -> String {
     t
 }
 
-pub fn abrir(banco: PathBuf, bandeja: bool, unica: std::net::TcpListener) -> eframe::Result {
+pub fn abrir(
+    banco: PathBuf,
+    bandeja: bool,
+    unica: Option<std::net::TcpListener>,
+) -> eframe::Result {
     let (rgba, n) = sistema::icone_rgba();
     // ajustes que valem antes da janela: log, som e onde a janela estava
     let meta = |b: &Banco, k: &str| b.meta(k).ok().flatten();
@@ -1128,6 +954,12 @@ mod testes {
         assert_eq!(Geometria::ler("1,2,3"), None);
         assert_eq!(Geometria::ler("0,0,50,50,0"), None, "pequena demais");
         assert_eq!(Geometria::ler("x,0,800,600,0"), None);
+    }
+
+    #[test]
+    fn resumo_da_url_muda_com_a_url() {
+        assert_eq!(resumo_url(""), 0xcbf2_9ce4_8422_2325);
+        assert_ne!(resumo_url("https://x/a.png"), resumo_url("https://x/b.png"));
     }
 
     #[test]
