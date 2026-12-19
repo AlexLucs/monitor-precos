@@ -91,8 +91,8 @@ mod testes {
     #[test]
     fn normaliza_cep() {
         assert_eq!(normalizar_cep(" 01.001-000 ").unwrap(), "01001000");
-        assert!(normalizar_cep("6507500").is_err());
-        assert!(normalizar_cep("6507500a").is_err());
+        assert!(normalizar_cep("0100100").is_err());
+        assert!(normalizar_cep("0100100a").is_err());
         assert!(
             normalizar_cep("local.json")
                 .unwrap_err()

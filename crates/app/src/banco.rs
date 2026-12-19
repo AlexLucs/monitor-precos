@@ -32,7 +32,7 @@ pub fn pasta_exe() -> PathBuf {
 }
 
 /// Pasta dos dados: `dados` ao lado do .exe se ela existir (modo portatil, como
-/// C:\teste-mp) ou se nao houver LOCALAPPDATA; senao %LOCALAPPDATA%\Monitor de Precos.
+/// C:\exemplo) ou se nao houver LOCALAPPDATA; senao %LOCALAPPDATA%\Monitor de Precos.
 pub fn pasta_dados(exe: &Path, local_appdata: Option<&Path>) -> PathBuf {
     let portatil = exe.join("dados");
     match local_appdata {
