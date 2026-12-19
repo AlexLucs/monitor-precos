@@ -731,7 +731,7 @@ impl App {
                 Some((c, self.series.get(b).map(Vec::as_slice).unwrap_or(&[])))
             })
             .collect();
-        historico::grafico_comparar(ui, &itens);
+        historico::grafico_comparar(ui, &itens, p);
     }
 }
 
