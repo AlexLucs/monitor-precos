@@ -4,7 +4,7 @@ use dados::{Cartao, PontoSerie};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, pos2, vec2};
 use nucleo::valores::reais;
 
-use super::modelo::{data_curta, desconto, texto_lojas, texto_unidade, variacao};
+use super::modelo::{acima_da_media, data_curta, desconto, texto_lojas, texto_unidade, variacao};
 use super::tema::{LARANJA, Paleta, VERDE, VERMELHO, negrito};
 
 pub const LARGURA: f32 = 228.0;
@@ -103,21 +103,32 @@ fn cartao(
             p.fraco,
         );
     }
-    if let Some(d) = desconto(c).filter(|d| *d > 0) {
-        selo(
-            &pt,
-            pos2(foto.left() + 6.0, foto.top() + 6.0),
-            &format!("{d}% abaixo da média"),
+    // selo curto no canto (cobre pouco a foto); o texto completo fica na dica
+    let canto = pos2(foto.left() + 6.0, foto.top() + 6.0);
+    let media = if sem_estoque {
+        None
+    } else if let Some(d) = desconto(c) {
+        Some((
+            format!("−{d}%"),
             VERDE,
-        );
+            format!("{d}% abaixo da média dos últimos 30 dias"),
+        ))
+    } else {
+        acima_da_media(c).map(|d| {
+            (
+                format!("+{d}%"),
+                CINZA_SELO,
+                format!("{d}% acima da média dos últimos 30 dias"),
+            )
+        })
+    };
+    if let Some((texto, cor, dica)) = media {
+        let r = selo(&pt, canto, &texto, cor);
+        ui.interact(r, ui.scope_id().with(("selo", &c.barcode)), Sense::hover())
+            .on_hover_text(dica);
     }
     if sem_estoque {
-        selo(
-            &pt,
-            pos2(foto.left() + 6.0, foto.top() + 6.0),
-            "sem estoque",
-            Color32::from_rgb(0x6A, 0x72, 0x82),
-        );
+        selo(&pt, canto, "sem estoque", CINZA_SELO);
     }
     y = foto.bottom();
     if let Some(camp) = c.campanhas.first() {
@@ -238,11 +249,16 @@ fn cartao(
     resp.clicked()
 }
 
-fn selo(pt: &egui::Painter, canto: egui::Pos2, texto: &str, cor: Color32) {
+/// Cinza dos selos neutros (acima da media, sem estoque).
+const CINZA_SELO: Color32 = Color32::from_rgb(0x6A, 0x72, 0x82);
+
+/// Desenha o selo e devolve o retangulo ocupado.
+fn selo(pt: &egui::Painter, canto: egui::Pos2, texto: &str, cor: Color32) -> Rect {
     let g = pt.layout_no_wrap(texto.to_string(), negrito(11.0), Color32::WHITE);
     let r = Rect::from_min_size(canto, g.size() + vec2(12.0, 4.0));
     pt.rect_filled(r, CornerRadius::same(4), cor);
     pt.galley(canto + vec2(6.0, 2.0), g, Color32::WHITE);
+    r
 }
 
 /// Minigrafico em degraus; pontos sem preco viram lacuna.

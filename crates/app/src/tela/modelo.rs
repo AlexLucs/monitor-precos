@@ -57,6 +57,13 @@ pub fn desconto(c: &Cartao) -> Option<i64> {
     (f.is_finite() && pct >= 1).then_some(pct)
 }
 
+/// Quanto o preco atual esta acima da media de 30 dias (% inteiro, >= 1); None se nao estiver.
+pub fn acima_da_media(c: &Cartao) -> Option<i64> {
+    let f = fracao_desconto(c);
+    let pct = (-f * 100.0 + 1e-9).floor() as i64;
+    (f.is_finite() && pct >= 1).then_some(pct)
+}
+
 /// Quando o menor preco mudou pela ultima vez na serie (sem estoque nao conta).
 pub fn ultima_mudanca(c: &Cartao) -> Option<String> {
     let mut ant: Option<i64> = None;
@@ -295,6 +302,9 @@ pub(crate) mod testes {
         // acima da media: sem selo, fracao negativa
         let c = com_serie("x", 1200, &[1200, 1000]);
         assert_eq!(desconto(&c), None);
+        // 1200 contra media 1100 = 9,09% acima
+        assert_eq!(acima_da_media(&c), Some(9));
+        assert_eq!(acima_da_media(&com_serie("y", 1000, &[1200, 1000])), None);
         assert!(fracao_desconto(&c) < 0.0);
         // preco nunca mudou: 0%, sem selo
         assert_eq!(desconto(&com_serie("x", 500, &[500, 500])), None);
