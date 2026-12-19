@@ -159,7 +159,18 @@ impl App {
             ui.label(RichText::new(format!("{} checagens no período", serie.len())).color(p.fraco));
         });
         self.aviso_exportado(ui, p);
-        historico::grafico_produto(ui, &c, &serie, self.por_unidade, p);
+        let marcada = historico::grafico_produto(ui, &c, &serie, self.por_unidade, p);
+        self.pedir_lojas(ctx, &bc, marcada);
+        // so mostra quando a resposta e deste produto
+        let lojas = self
+            .lojas_prod
+            .as_ref()
+            .filter(|l| marcada.is_none_or(|m| m == l.checagem))
+            .cloned();
+        if let Some(l) = lojas {
+            ui.add_space(8.0);
+            historico::tabela_lojas(ui, &c, &l, p);
+        }
         ui.add_space(8.0);
         historico::tabela(ui, &c, &serie, p);
     }

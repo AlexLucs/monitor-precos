@@ -254,6 +254,7 @@ pub(crate) mod testes {
 
     pub fn ponto(quando: &str, menor: Option<i64>) -> PontoSerie {
         PontoSerie {
+            checagem: 0,
             quando: quando.into(),
             menor,
             de: None,

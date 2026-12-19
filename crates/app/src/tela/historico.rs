@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 
-use dados::{Cartao, PontoSerie};
+use dados::{Cartao, PontoSerie, PrecosLojas};
 use eframe::egui::{self, Color32, RichText};
 use egui_plot::{HLine, HoverPosition, Line, LineStyle, Plot, PlotPoints, Points, Text};
+use nucleo::valores::Unidade;
 use nucleo::valores::reais;
 
 use super::modelo::{Dia, data_curta, dias, por_dia, por_unidade, sigla, unidade};
@@ -206,7 +207,7 @@ pub fn grafico_produto(
     serie: &[PontoSerie],
     por_un: bool,
     p: &Paleta,
-) {
+) -> Option<i64> {
     let agora = agora_dias();
     let un = unidade(c).map(sigla).unwrap_or("un");
     let rotulo = if por_un {
@@ -307,6 +308,91 @@ pub fn grafico_produto(
             desenhar_marcado(pl, id, cor_texto);
         });
     tratar_clique(&r, id, &alvos);
+    // checagem do ponto marcado (None = nenhum marcado)
+    let marcado: Option<Alvo> = r.response.ctx.data(|d| d.get_temp(id));
+    marcado.and_then(|(x, y, _)| {
+        pontos
+            .iter()
+            .find(|(px, pv, _)| *px == x && *pv == y)
+            .map(|(_, _, s)| s.checagem)
+    })
+}
+
+/// Precos de todas as lojas que tinham o produto numa checagem, como no feed antigo:
+/// menor preco em negrito, seta comparando com a checagem anterior da mesma loja.
+pub fn tabela_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta) {
+    ui.label(
+        RichText::new(format!("Lojas em {}", data_hora(&pl.quando)))
+            .font(negrito(14.0))
+            .color(p.texto),
+    );
+    if pl.linhas.is_empty() {
+        ui.label(RichText::new("Nenhuma loja tinha o produto nesta checagem").color(p.fraco));
+        return;
+    }
+    let un = unidade(c).filter(|u| *u != Unidade::Un);
+    let menor = pl.linhas.iter().map(|l| l.por).min();
+    let mut cab = vec!["Loja".to_string(), "De".into(), "Por".into()];
+    if let Some(u) = un {
+        cab.push(format!("R$/{}", sigla(u)));
+    }
+    cab.push("Estoque".into());
+    egui::ScrollArea::vertical()
+        .id_salt(("lojas", c.barcode.clone()))
+        .max_height(200.0)
+        .show(ui, |ui| {
+            egui::Grid::new(("grade_lojas", c.barcode.clone()))
+                .striped(true)
+                .num_columns(cab.len())
+                .spacing([24.0, 6.0])
+                .show(ui, |ui| {
+                    for t in &cab {
+                        ui.label(RichText::new(t).font(negrito(12.0)).color(p.fraco));
+                    }
+                    ui.end_row();
+                    for l in &pl.linhas {
+                        let destaque = Some(l.por) == menor;
+                        let forte = |t: String| {
+                            if destaque {
+                                RichText::new(t).font(negrito(14.0)).color(p.texto)
+                            } else {
+                                RichText::new(t).color(p.texto)
+                            }
+                        };
+                        ui.label(forte(l.nome.clone()));
+                        match l.de.filter(|d| *d > l.por) {
+                            Some(d) => {
+                                ui.label(RichText::new(reais(d)).strikethrough().color(p.fraco))
+                            }
+                            None => ui.label(""),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(forte(reais(l.por)));
+                            match l.anterior {
+                                Some(a) if l.por < a => {
+                                    ui.label(RichText::new("▼").color(VERDE))
+                                        .on_hover_text(format!("antes R$ {}", reais(a)));
+                                }
+                                Some(a) if l.por > a => {
+                                    ui.label(RichText::new("▲").color(VERMELHO))
+                                        .on_hover_text(format!("antes R$ {}", reais(a)));
+                                }
+                                _ => {}
+                            }
+                        });
+                        if un.is_some() {
+                            ui.label(por_unidade(c, l.por).map(reais).unwrap_or_default());
+                        }
+                        ui.label(
+                            l.estoque
+                                .map(|e| format!("{e}").replace('.', ","))
+                                .unwrap_or_else(|| "-".into()),
+                        );
+                        ui.end_row();
+                    }
+                });
+        });
 }
 
 pub fn grafico_comparar(ui: &mut egui::Ui, itens: &[(&Cartao, &[PontoSerie])], p: &Paleta) {

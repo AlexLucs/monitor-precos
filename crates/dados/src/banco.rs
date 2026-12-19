@@ -175,10 +175,31 @@ pub struct ResumoProduto {
 /// Um ponto da serie de um produto (uma checagem).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PontoSerie {
+    pub checagem: i64,
     pub quando: String,
     pub menor: Option<i64>,
     pub de: Option<i64>,
     pub marcas: i64,
+}
+
+/// Preco de uma loja numa checagem (so lojas com o produto a venda).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrecoLoja {
+    pub market_id: String,
+    pub nome: String,
+    /// Preco da embalagem, centavos.
+    pub por: i64,
+    pub de: Option<i64>,
+    pub estoque: Option<f64>,
+    /// Preco da mesma loja na checagem anterior, se tinha o produto.
+    pub anterior: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrecosLojas {
+    pub checagem: i64,
+    pub quando: String,
+    pub linhas: Vec<PrecoLoja>,
 }
 
 /// O que a vitrine mostra de um produto: a ultima checagem com resultado.
@@ -692,7 +713,7 @@ impl Banco {
         let mut s = self
             .con
             .prepare(
-                "SELECT c.inicio, r.menor, r.de, r.marcas FROM resultados r
+                "SELECT c.id, c.inicio, r.menor, r.de, r.marcas FROM resultados r
                  JOIN checagens c ON c.id = r.checagem
                  WHERE r.barcode = ?1 AND c.inicio >= ?2 AND r.motivo != 'sem_dados'
                  ORDER BY c.inicio, c.id",
@@ -700,15 +721,80 @@ impl Banco {
             .map_err(erro)?;
         s.query_map(params![barcode, desde], |r| {
             Ok(PontoSerie {
-                quando: r.get(0)?,
-                menor: r.get(1)?,
-                de: r.get(2)?,
-                marcas: r.get(3)?,
+                checagem: r.get(0)?,
+                quando: r.get(1)?,
+                menor: r.get(2)?,
+                de: r.get(3)?,
+                marcas: r.get(4)?,
             })
         })
         .map_err(erro)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(erro)
+    }
+
+    /// Precos por loja de um produto numa checagem (None = a ultima com resultado).
+    /// So entram lojas com o produto a venda (situacao ok e preco); do menor para o
+    /// maior. `anterior` e o preco da mesma loja na checagem anterior do produto.
+    pub fn precos_lojas(&self, barcode: &str, checagem: Option<i64>) -> Res<Option<PrecosLojas>> {
+        let alvo: Option<(i64, String)> = self
+            .con
+            .query_row(
+                "SELECT c.id, c.inicio FROM resultados r JOIN checagens c ON c.id = r.checagem
+                 WHERE r.barcode = ?1 AND r.motivo != 'sem_dados'
+                   AND (?2 IS NULL OR c.id = ?2)
+                 ORDER BY c.inicio DESC, c.id DESC LIMIT 1",
+                params![barcode, checagem],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(erro)?;
+        let Some((id, quando)) = alvo else {
+            return Ok(None);
+        };
+        let anterior: Option<i64> = self
+            .con
+            .query_row(
+                "SELECT c.id FROM resultados r JOIN checagens c ON c.id = r.checagem
+                 WHERE r.barcode = ?1 AND r.motivo != 'sem_dados'
+                   AND (c.inicio < ?2 OR (c.inicio = ?2 AND c.id < ?3))
+                 ORDER BY c.inicio DESC, c.id DESC LIMIT 1",
+                params![barcode, quando, id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(erro)?;
+        let mut s = self
+            .con
+            .prepare(
+                "SELECT p.market_id, COALESCE(l.nome, p.market_id), p.por, p.de, p.estoque,
+                        (SELECT a.por FROM precos a WHERE a.checagem = ?3 AND a.barcode = p.barcode
+                           AND a.market_id = p.market_id AND a.situacao = 'ok')
+                 FROM precos p LEFT JOIN lojas l ON l.market_id = p.market_id
+                 WHERE p.checagem = ?1 AND p.barcode = ?2 AND p.situacao = 'ok'
+                   AND p.por IS NOT NULL
+                 ORDER BY p.por, COALESCE(l.nome, p.market_id)",
+            )
+            .map_err(erro)?;
+        let linhas = s
+            .query_map(params![id, barcode, anterior], |r| {
+                Ok(PrecoLoja {
+                    market_id: r.get(0)?,
+                    nome: r.get(1)?,
+                    por: r.get(2)?,
+                    de: r.get(3)?,
+                    estoque: r.get(4)?,
+                    anterior: r.get(5)?,
+                })
+            })
+            .map_err(erro)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(erro)?;
+        Ok(Some(PrecosLojas {
+            checagem: id,
+            quando,
+            linhas,
+        }))
     }
 
     /// Produtos ativos com o menor preco da ultima checagem e a serie desde `desde`.
@@ -1814,5 +1900,51 @@ mod testes {
         assert_eq!((r[0].dias, r[0].checagens), (2, 3));
         assert_eq!((r[0].menor, r[0].maior), (Some(800), Some(950)));
         assert_eq!((r[1].checagens, r[1].menor), (0, None));
+    }
+
+    #[test]
+    fn precos_lojas_so_com_produto_ordenados_e_com_anterior() {
+        let mut b = Banco::em_memoria().expect("banco");
+        let preco = |m: &str, s, por: Option<i64>| PrecoGravar {
+            market_id: m.into(),
+            situacao: Some(s),
+            por,
+            ..PrecoGravar::default()
+        };
+        let res = |precos| ResultadoGravar {
+            barcode: "789".into(),
+            menor: Some(500),
+            motivo: "novo".into(),
+            precos,
+            ..ResultadoGravar::default()
+        };
+        assert_eq!(b.precos_lojas("789", None).expect("vazio"), None);
+        let c1 = b
+            .gravar_checagem(&checagem(vec![res(vec![
+                preco("a", Situacao::Ok, Some(600)),
+                preco("b", Situacao::Ok, Some(500)),
+            ])]))
+            .expect("c1");
+        let mut c = checagem(vec![res(vec![
+            preco("a", Situacao::Ok, Some(550)),
+            preco("b", Situacao::Ok, Some(500)),
+            preco("c", Situacao::Ok, Some(520)),
+            preco("d", Situacao::SemEstoque, Some(400)),
+            preco("e", Situacao::SemProduto, None),
+            preco("f", Situacao::SemResposta, None),
+        ])]);
+        c.inicio = "2026-12-16T09:00:00-03:00".into();
+        let c2 = b.gravar_checagem(&c).expect("c2");
+        let u = b.precos_lojas("789", None).expect("ultima").expect("tem");
+        assert_eq!(u.checagem, c2);
+        let ids: Vec<_> = u.linhas.iter().map(|l| l.market_id.as_str()).collect();
+        assert_eq!(ids, ["b", "c", "a"]);
+        assert_eq!(u.linhas[0].anterior, Some(500));
+        assert_eq!(u.linhas[1].anterior, None);
+        assert_eq!(u.linhas[2].anterior, Some(600));
+        let p = b.precos_lojas("789", Some(c1)).expect("c1").expect("tem");
+        assert_eq!(p.linhas.len(), 2);
+        assert!(p.linhas.iter().all(|l| l.anterior.is_none()));
+        assert_eq!(b.precos_lojas("789", Some(9999)).expect("nada"), None);
     }
 }

@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "app"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "chrono",
  "dados",
@@ -792,7 +792,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "dados"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "nucleo",
  "rusqlite",
@@ -1840,7 +1840,7 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "mateus"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "nucleo",
  "serde_json",
@@ -2002,7 +2002,7 @@ checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 
 [[package]]
 name = "nucleo"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "serde_json",
 ]
