@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Busca de lojas de fora da regiao, rodada numa thread.
+type BuscaFora = Box<dyn FnOnce() -> Result<Vec<LojaGerenciar>, String> + Send>;
+
 impl App {
     pub(in crate::tela) fn aba_lojas(
         &mut self,
@@ -13,7 +16,7 @@ impl App {
         ui.label(
             RichText::new(
                 "Informe o CEP para ver as lojas da sua região. Marque as que quer monitorar e \
-                 use as setas para a ordem.",
+                 use as setas para a ordem. Lojas que não entregam no seu CEP também são checadas.",
             )
             .color(p.fraco),
         );
@@ -50,6 +53,53 @@ impl App {
                 ui.spinner();
             }
         });
+        ui.add_space(4.0);
+        // lojas fora da area de entrega: de outro CEP ou pelo link de um produto
+        let mut buscar: Option<BuscaFora> = None;
+        ui.horizontal(|ui| {
+            ui.label("Outro CEP");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.ger.cep_fora)
+                    .hint_text("00000-000")
+                    .desired_width(120.0),
+            );
+            let pode = !self.ger.buscando_fora && !self.ger.cep_fora.trim().is_empty();
+            if ui
+                .add_enabled(pode, egui::Button::new("Adicionar lojas"))
+                .on_hover_text("acrescenta as lojas de outra região sem trocar o seu CEP")
+                .clicked()
+            {
+                let cep = self.ger.cep_fora.clone();
+                buscar = Some(Box::new(move || buscar_lojas_fora(&cep)));
+            }
+            ui.add_space(12.0);
+            ui.label("Link de produto");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.ger.link_loja)
+                    .hint_text("mateusmais.com.br/produtos/…")
+                    .desired_width(260.0),
+            );
+            let pode = !self.ger.buscando_fora && !self.ger.link_loja.trim().is_empty();
+            if ui
+                .add_enabled(pode, egui::Button::new("Adicionar loja"))
+                .on_hover_text("a loja do produto entra na lista, marcada para monitorar")
+                .clicked()
+            {
+                let link = self.ger.link_loja.clone();
+                buscar = Some(Box::new(move || buscar_loja_link(&link)));
+            }
+            if self.ger.buscando_fora {
+                ui.spinner();
+            }
+        });
+        if let Some(f) = buscar {
+            self.ger.buscando_fora = true;
+            let (tx, ctx) = (self.tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::Ger(MsgG::LojasFora(f())));
+                ctx.request_repaint();
+            });
+        }
         ui.add_space(8.0);
         let n = self.ger.lojas.len();
         let mut mover: Option<(usize, usize)> = None;
@@ -76,10 +126,11 @@ impl App {
                             .color(p.fraco),
                     );
                     if l.disponivel {
-                        ui.label(RichText::new("disponível").color(VERDE));
+                        ui.label(RichText::new("entrega").color(VERDE));
                     } else {
-                        ui.label(RichText::new("indisponível").color(VERMELHO))
-                            .on_hover_text("a lista de lojas não trouxe esta loja para o local; ela fica guardada");
+                        ui.label(RichText::new("não entrega").color(VERMELHO)).on_hover_text(
+                            "não entrega no seu CEP; se estiver marcada, o preço é checado do mesmo jeito",
+                        );
                     }
                     ui.end_row();
                 }

@@ -992,13 +992,6 @@ impl Banco {
         let t = self.escrita()?;
         let lojas: Vec<LojaDb> = escolhidas.iter().map(|l| l.loja.clone()).collect();
         salvar_lojas_em(&t, &lojas)?;
-        for l in escolhidas {
-            t.execute(
-                "UPDATE lojas SET distancia = ?2 WHERE market_id = ?1",
-                params![l.loja.market_id, l.distancia],
-            )
-            .map_err(erro)?;
-        }
         if !ids_api.is_empty() {
             let mut s = t.prepare("SELECT market_id FROM lojas").map_err(erro)?;
             let todas: Vec<String> = s
@@ -1014,6 +1007,15 @@ impl Banco {
                 )
                 .map_err(erro)?;
             }
+        }
+        // a lista da tela ja sabe quem entrega no CEP principal (lojas de outro CEP ou
+        // adicionadas pelo link ficam como "nao entrega")
+        for l in escolhidas {
+            t.execute(
+                "UPDATE lojas SET distancia = ?2, disponivel = ?3 WHERE market_id = ?1",
+                params![l.loja.market_id, l.distancia, l.disponivel],
+            )
+            .map_err(erro)?;
         }
         t.commit().map_err(erro)
     }
@@ -1726,6 +1728,14 @@ mod testes {
         assert!(!x.disponivel);
         let a = l.iter().find(|l| l.loja.market_id == "a").expect("a");
         assert_eq!((a.disponivel, a.distancia), (true, Some(1.5)));
+        // loja de outro CEP, salva sem busca do CEP principal: fica "nao entrega"
+        let mut fora = g("f", 0.0);
+        fora.disponivel = false;
+        fora.distancia = None;
+        b.salvar_lojas_api(&[g("a", 1.5), fora], &[]).expect("fora");
+        let l = b.lojas_gerenciar().expect("lojas");
+        let f = l.iter().find(|l| l.loja.market_id == "f").expect("f");
+        assert_eq!((f.disponivel, f.distancia), (false, None));
     }
 
     #[test]

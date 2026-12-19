@@ -115,6 +115,64 @@ pub fn lojas_api(cliente: &Cliente, local: &Local, prazo: Instant) -> Option<Vec
     (!respostas.is_empty()).then(|| juntar_lojas(&respostas))
 }
 
+/// Codigo de loja aceito: letras, digitos e hifen (a API usa UUID), ate 64.
+pub fn id_loja_valido(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Codigo da loja a partir de um link de produto do site
+/// (`mateusmais.com.br/produtos/<loja>/<produto>`) ou do proprio codigo colado.
+pub fn loja_do_link(texto: &str) -> Option<String> {
+    let t = texto.trim();
+    let id = match t.find("/produtos/") {
+        Some(i) => t[i + "/produtos/".len()..]
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or(""),
+        None => t,
+    };
+    id_loja_valido(id).then(|| id.to_ascii_lowercase())
+}
+
+/// Confere uma loja pelo codigo: uma busca de 1 produto nela. A loja existe se a API
+/// responder com um produto dela; o nome vem do campo `market_name` do produto.
+pub fn loja_por_id(cliente: &Cliente, id: &str, prazo: Instant) -> Result<LojaApi, String> {
+    if !id_loja_valido(id) {
+        return Err("código de loja inválido".into());
+    }
+    let params = crate::consulta::params_busca("", id, &[], 1);
+    let corpo = serde_json::json!({"facets": crate::constantes::FACETS, "params": params,
+        "index": crate::constantes::INDICE_BUSCA, "service": crate::constantes::SERVICO,
+        "market_priority": {"market_ids": [id]}});
+    let r = cliente.requisitar(
+        Metodo::Post,
+        crate::constantes::CAMINHO_BUSCA,
+        Some(&corpo),
+        prazo,
+    );
+    if !r.ok {
+        return Err(format!("a loja não respondeu ({})", r.erro));
+    }
+    let hits = r
+        .json
+        .as_ref()
+        .and_then(crate::resposta::hits_ou_none)
+        .unwrap_or_default();
+    let h = hits
+        .iter()
+        .find(|h| h.get("market_id").and_then(Value::as_str) == Some(id))
+        .ok_or("nenhum produto à venda nesta loja; confira o link")?;
+    Ok(LojaApi {
+        id: id.to_string(),
+        nome: texto(h.get("market_name"))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| id.chars().take(8).collect()),
+        grupo: texto(h.get("market_category_name")).unwrap_or_default(),
+        distancia: None,
+        ext: None,
+    })
+}
+
 /// {market_id: external_code} das lojas monitoradas, com prazo proprio de 8 s.
 pub fn lojas_ext(
     cliente: &Cliente,
@@ -136,6 +194,51 @@ pub fn lojas_ext(
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn codigo_da_loja_pelo_link() {
+        let id = "237a2010-2f46-4424-b5e8-d209aaa8a169";
+        assert_eq!(
+            loja_do_link(&format!(
+                "https://mateusmais.com.br/produtos/{id}/aedab31a?x=1"
+            )),
+            Some(id.to_string())
+        );
+        assert_eq!(
+            loja_do_link(&format!("  {}  ", id.to_uppercase())),
+            Some(id.to_string())
+        );
+        assert_eq!(
+            loja_do_link("https://mateusmais.com.br/produtos/../x"),
+            None
+        );
+        assert_eq!(loja_do_link("mateusmais.com.br"), None);
+        assert_eq!(loja_do_link(""), None);
+    }
+
+    #[test]
+    fn confere_loja_por_um_produto() {
+        let base = servidor_local(|_, corpo| {
+            let id = corpo["market_priority"]["market_ids"][0]
+                .as_str()
+                .unwrap_or("");
+            if id == "m-ok" {
+                R::json(
+                    json!({"hits": [{"market_id": "m-ok", "market_name": "Mix Mateus Longe",
+                                         "market_category_name": "Supermercados", "barcode": "1"}]}),
+                )
+            } else {
+                R::json(json!({"hits": []}))
+            }
+        });
+        let c = Cliente::novo(&base);
+        let prazo = Instant::now() + std::time::Duration::from_secs(5);
+        let l = loja_por_id(&c, "m-ok", prazo).expect("loja");
+        assert_eq!(l.nome, "Mix Mateus Longe");
+        assert_eq!(l.distancia, None);
+        assert!(loja_por_id(&c, "m-vazia", prazo).is_err());
+        assert!(loja_por_id(&c, "../x", prazo).is_err());
+    }
     use crate::servidor_teste::{Resposta as R, servidor_local};
     use serde_json::json;
     use std::time::Duration;
