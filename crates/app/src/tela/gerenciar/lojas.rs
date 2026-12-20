@@ -20,11 +20,13 @@ impl App {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label("CEP");
-            ui.add(
+            let r = ui.add(
                 egui::TextEdit::singleline(&mut self.ger.cep)
                     .hint_text("00000-000")
+                    .char_limit(crate::tela::formulario::LIMITE_CEP)
                     .desired_width(120.0),
             );
+            crate::tela::campo::menu(&r, &mut self.ger.cep, crate::tela::formulario::LIMITE_CEP);
             let pode = !self.ger.buscando_lojas;
             if ui
                 .add_enabled(
@@ -249,11 +251,13 @@ impl App {
                                 ui.selectable_value(&mut c.cidade, x.to_string(), *x);
                             }
                         });
-                    ui.add(
+                    let r = ui.add(
                         egui::TextEdit::singleline(&mut c.filtro)
                             .hint_text("filtrar pelo nome")
+                            .char_limit(crate::tela::formulario::LIMITE_CAMPO)
                             .desired_width(150.0),
                     );
+                    crate::tela::campo::menu(&r, &mut c.filtro, crate::tela::formulario::LIMITE_CAMPO);
                 });
                 ui.checkbox(
                     &mut c.mostrar_todas,

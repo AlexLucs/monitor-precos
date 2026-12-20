@@ -25,7 +25,13 @@ serde_json.workspace = true
 # Hora local com fuso no Windows para gravar as checagens (MIT/Apache-2.0).
 chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 # Janela e interface (MIT/Apache). glow (OpenGL) gera um .exe menor que wgpu; decidido na fase 0.
-eframe = { version = "=0.38.1", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
+eframe = { version = "=0.38.1", default-features = false, features = ["default_fonts", "glow", "accesskit", "clipboard"] }
+# Ler o texto da area de transferencia no "Colar" do botao direito (MIT/Apache).
+# Mesmo crate e versao que o eframe usa com a funcao "clipboard"; o Ctrl+V ja vem dele.
+arboard = { version = "=3.7.0", default-features = false }
+# Liga as fontes de simbolos do proprio egui (NotoEmoji e emoji-icon-font, OFL/MIT) como
+# reserva da Work Sans, que nao tem ✔ ★ ⚠. Mesmo crate que o eframe ja usa.
+egui = { version = "=0.38.1", default-features = false, features = ["monochrome_emoji_fonts"] }
 # Grafico com zoom, arraste e cursor (MIT/Apache). Anda junto com o eframe.
 egui_plot = "=0.39.0"
 # Carregador de imagens para as fotos dos produtos (MIT/Apache).

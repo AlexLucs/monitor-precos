@@ -33,7 +33,13 @@ impl App {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.ger.termo)
                     .hint_text("ex.: coca zero 2l  ou  7894900701517")
+                    .char_limit(crate::tela::formulario::LIMITE_CAMPO)
                     .desired_width(360.0),
+            );
+            crate::tela::campo::menu(
+                &r,
+                &mut self.ger.termo,
+                crate::tela::formulario::LIMITE_CAMPO,
             );
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let pode =

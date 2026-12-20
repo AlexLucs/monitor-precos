@@ -28,15 +28,78 @@ com um clique.
 
 ## Como usar
 
-1. **Lojas:** digite seu CEP, busque as lojas e marque as que quer acompanhar.
-2. **Cadastro:** busque produtos pelo nome ou código de barras e adicione.
-3. **Produtos:** a vitrine mostra o menor preço de cada produto agora; clique para ver o
-   histórico.
-4. **Ajustes:** intervalo das checagens, tempo mínimo entre avisos, tema, iniciar com o
-   Windows.
+### Primeiros passos
 
-O app fica na bandeja do Windows (perto do relógio); para fechar de vez, use **Sair** no
-menu do ícone.
+1. **Lojas:** digite seu CEP e clique em **Buscar lojas**. Aparecem as lojas que entregam
+   na sua região; marque as que quer acompanhar, ajuste a ordem com ▲▼ e clique em
+   **Salvar lojas**. **Escolher entre todas as lojas** abre a lista completa do site, por
+   estado e cidade, para incluir lojas de fora da sua região.
+2. **Cadastro:** busque um produto pelo nome (`coca zero 2l`) ou pelo código de barras
+   (`7894900701517`) e clique em **Adicionar**. Dá para definir um preço alvo e um
+   intervalo próprio para cada produto.
+3. Clique em **Checar agora** ou espere a primeira checagem automática.
+
+Os campos de texto aceitam colar (Ctrl+V ou botão direito → Colar); o texto colado é limpo
+de quebras de linha e caracteres invisíveis.
+
+### Abas
+
+| Aba | O que mostra |
+|---|---|
+| **Produtos** | Vitrine com o menor preço de cada produto agora. O selo verde (−11%) diz quanto o preço está abaixo da média dos últimos 30 dias; o cinza (+9%), quanto está acima. ▼▲ mostram a mudança desde o preço anterior. Ordena por maior desconto, mudança mais recente ou nome. |
+| **Histórico** | Gráfico do produto (7 dias a 1 ano, em R$ ou R$ por kg/L), preços de todas as lojas na última checagem (ou no ponto clicado) e resumo por dia. **Exportar** grava HTML e CSV. |
+| **Comparar** | Até 8 produtos da mesma unidade no mesmo gráfico, por R$/kg ou R$/L. |
+| **Cadastro** | Busca, inclusão, edição e remoção de produtos (remover pergunta se apaga o histórico). |
+| **Avisos** | Mudanças de preço, campanhas novas e produto sem estoque em todas as lojas. Mostra só os não lidos; **Mostrar todos** traz o resto. |
+| **Lojas** | Lojas monitoradas, ordem, distância e se entregam no seu CEP. |
+| **Ajustes** | Tema, intervalo geral, tempo mínimo entre avisos, pausa dos avisos, alerta sonoro e volume, iniciar com o Windows, log em disco. |
+| **Estatísticas** | (ligue em Ajustes) Checagens por dia, erros e mudanças de preço em 1 semana, 15, 30 ou 90 dias. Clique numa coluna para ver só aquele dia; clique fora do gráfico para voltar. |
+| **Sobre** | Versão, atualizações, pastas, links e **Copiar informações** para relatar um problema. |
+
+### Linha de status
+
+Embaixo da janela, à esquerda, o resultado da última checagem:
+`✔ 14:20 · 132 produtos · ▼2 ▲0 · ⚠1` (hora, produtos checados, quedas, altas e pedidos
+sem resposta; passe o mouse para os detalhes). À direita, quando será a próxima checagem e
+se os avisos estão pausados.
+
+### Avisos e sons
+
+- O app avisa no Windows quando o menor preço sobe ou cai, quando aparece uma campanha nova
+  e quando o produto fica sem estoque em todas as lojas. Avisos próximos se juntam dentro
+  do tempo mínimo definido em Ajustes.
+- **Pausar:** em Ajustes ou no menu do ícone da bandeja (1, 3, 6, 12 horas ou até religar).
+- **Alerta sonoro:** em Ajustes → **adicionar som…**, escolha um arquivo wav, mp3, ogg ou
+  flac e dê um nome. O app guarda uma cópia na pasta `sons` dos dados; o × ao lado do nome
+  remove a cópia (o arquivo original não muda). O volume vale para todos os sons.
+
+### Bandeja
+
+O app fica na bandeja do Windows (perto do relógio). Clique esquerdo abre a janela; o
+direito tem Abrir, Checar agora, Pausar e **Sair** (fechar a janela só esconde, a menos que
+você desligue isso em Ajustes).
+
+### Onde ficam os dados
+
+| | Instalado | Portátil |
+|---|---|---|
+| Banco, log, sons | `%LOCALAPPDATA%\Monitor de Preços` | pasta `dados` ao lado do `.exe` |
+| Cópias do banco | `copias` dentro da pasta dos dados | igual |
+
+Tudo pode ser aberto pela aba **Sobre**.
+
+### O antivírus reclamou
+
+O `.exe` e o instalador não têm assinatura digital paga, e alguns antivírus com detecção
+por comportamento marcam instaladores feitos com Inno Setup (que descompactam arquivos numa
+pasta temporária). Confira o arquivo baixado com o `SHA256SUMS.txt` da Release:
+
+```powershell
+Get-FileHash .\MonitorPrecos-Setup-x.y.z.exe -Algorithm SHA256
+```
+
+Se preferir, use a versão portátil. O código-fonte está todo aqui e o executável é gerado
+pelo GitHub Actions a partir dele.
 
 ## Privacidade
 
@@ -53,7 +116,8 @@ cargo build --release
 .\target\release\monitor-precos.exe
 ```
 
-Linha de comando: `monitor-precos --help`.
+Linha de comando (`monitor-precos --help`): `--checar`, `--resumo`, `--importar <pasta>`,
+`--local <CEP>`, `--banco <arquivo>`, `--bandeja`, `--versao`.
 
 Estrutura: `crates/nucleo` (regras de preço e aviso), `crates/mateus` (API do site),
 `crates/dados` (banco SQLite), `crates/app` (janela, agenda, bandeja). O CI

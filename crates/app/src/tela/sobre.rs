@@ -81,13 +81,15 @@ impl App {
                             ui.label(nome);
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(caminho.display().to_string()).color(p.fraco));
-                                let existe = caminho.is_dir();
-                                if ui
-                                    .add_enabled(existe, egui::Button::new("Abrir"))
-                                    .on_disabled_hover_text("ainda não existe")
-                                    .clicked()
-                                {
-                                    crate::sistema::abrir_pasta(&caminho);
+                                // pasta que ainda nao existe e criada vazia
+                                if ui.button("Abrir").clicked() {
+                                    match std::fs::create_dir_all(&caminho) {
+                                        Ok(()) => crate::sistema::abrir_pasta(&caminho),
+                                        Err(e) => {
+                                            self.status =
+                                                format!("não foi possível criar a pasta: {e}")
+                                        }
+                                    }
                                 }
                             });
                             ui.label(RichText::new(nota).color(p.fraco));
@@ -154,26 +156,33 @@ impl App {
                 });
 
                 ui.add_space(16.0);
-                ui.label(
-                    RichText::new("Linha de comando")
+                // recolhida: abre ao clicar no titulo
+                egui::CollapsingHeader::new(
+                    RichText::new(format!("Linha de comando ({} opções)", LINHA_DE_COMANDO.len()))
                         .font(negrito(16.0))
                         .color(p.texto),
-                );
-                ui.label(
-                    RichText::new("No PowerShell, na pasta do programa: .\\monitor-precos.exe <opção>")
+                )
+                .id_salt("linha_comando_aberta")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(
+                            "No PowerShell, na pasta do programa: .\\monitor-precos.exe <opção>",
+                        )
                         .color(p.fraco),
-                );
-                ui.add_space(4.0);
-                egui::Grid::new("linha_comando")
-                    .num_columns(2)
-                    .spacing([24.0, 4.0])
-                    .show(ui, |ui| {
-                        for (op, txt) in LINHA_DE_COMANDO {
-                            ui.label(RichText::new(op).monospace().color(p.texto));
-                            ui.label(RichText::new(txt).color(p.fraco));
-                            ui.end_row();
-                        }
-                    });
+                    );
+                    ui.add_space(4.0);
+                    egui::Grid::new("linha_comando")
+                        .num_columns(2)
+                        .spacing([24.0, 4.0])
+                        .show(ui, |ui| {
+                            for (op, txt) in LINHA_DE_COMANDO {
+                                ui.label(RichText::new(op).monospace().color(p.texto));
+                                ui.label(RichText::new(txt).color(p.fraco));
+                                ui.end_row();
+                            }
+                        });
+                });
             });
     }
 }

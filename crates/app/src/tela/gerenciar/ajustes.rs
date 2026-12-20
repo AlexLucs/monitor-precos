@@ -143,10 +143,16 @@ impl App {
             ui.add_space(12.0);
             ui.label("Volume");
             let mut v = crate::som::volume();
-            let r = ui.add_enabled(
-                atual != Som::Desligado,
-                egui::Slider::new(&mut v, 0..=100).suffix("%"),
-            );
+            // numero com largura fixa: "50%" e "100%" ocupam o mesmo espaco
+            let r = ui
+                .scope(|ui| {
+                    ui.spacing_mut().interact_size.x = 62.0;
+                    ui.add_enabled(
+                        atual != Som::Desligado,
+                        egui::Slider::new(&mut v, 0..=100).suffix("%"),
+                    )
+                })
+                .inner;
             if r.changed() {
                 crate::som::definir_volume(v);
             }
