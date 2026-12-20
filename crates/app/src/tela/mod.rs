@@ -1,6 +1,7 @@
 //! A janela do app (fase 3): vitrine, historico e comparar, sobre o banco da fase 2.
 //! Leituras do banco, fotos e checagem rodam em threads; a tela so recebe mensagens.
 
+mod campo;
 pub mod estatisticas;
 pub mod formulario;
 pub mod gerenciar;
@@ -511,12 +512,14 @@ impl App {
                     ui.add_space(12.0);
                     let botao = 150.0;
                     let largura = (ui.available_width() - botao - 24.0).max(120.0);
-                    ui.add(
+                    let r = ui.add(
                         egui::TextEdit::singleline(&mut self.busca)
                             .hint_text("Buscar nos produtos monitorados")
+                            .char_limit(formulario::LIMITE_CAMPO)
                             .desired_width(largura)
                             .margin(egui::Margin::symmetric(10, 8)),
                     );
+                    campo::menu(&r, &mut self.busca, formulario::LIMITE_CAMPO);
                     let texto = if self.checando {
                         "Checando…"
                     } else {
@@ -608,6 +611,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
+        campo::limpar_colagens(ctx);
         if self.esconder_quadros > 0 {
             self.esconder_quadros -= 1;
             sistema::esconder(self.janela);

@@ -17,8 +17,14 @@ fn main() {
     }
     let mut r = winresource::WindowsResource::new();
     r.set_icon(&arquivo.to_string_lossy());
+    // dados de versao (Propriedades > Detalhes); a versao vem do Cargo.toml
     r.set("FileDescription", "Monitor de Preços");
     r.set("ProductName", "Monitor de Preços");
+    r.set("CompanyName", "AlexLucs");
+    r.set("LegalCopyright", "Copyright (c) 2026 AlexLucs, licença MIT");
+    r.set("OriginalFilename", "monitor-precos.exe");
+    r.set("InternalName", "monitor-precos");
+    r.set("Comments", "https://github.com/AlexLucs/monitor-precos");
     if let Err(e) = r.compile() {
         println!("cargo:warning=icone do .exe nao foi gravado: {e}");
     }

@@ -139,3 +139,25 @@ pub fn instalar(ctx: &egui::Context) {
 pub fn negrito(tamanho: f32) -> egui::FontId {
     egui::FontId::new(tamanho, FontFamily::Name(NEGRITO.into()))
 }
+
+#[cfg(test)]
+mod testes_fontes {
+    use super::*;
+
+    #[test]
+    fn simbolos_da_tela_tem_fonte() {
+        let ctx = egui::Context::default();
+        instalar(&ctx);
+        let mut saida = ctx.run_ui(Default::default(), |_| {});
+        saida.textures_delta.clear();
+        for familia in [FontFamily::Proportional, FontFamily::Name(NEGRITO.into())] {
+            let id = egui::FontId::new(13.0, familia);
+            for ch in "✔★⚠▼▲▶×—…→−·".chars() {
+                assert!(
+                    ctx.fonts_mut(|f| f.has_glyph(&id, ch)),
+                    "{ch} sem fonte em {id:?}"
+                );
+            }
+        }
+    }
+}

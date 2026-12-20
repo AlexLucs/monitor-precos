@@ -21,6 +21,19 @@ AppName={#Nome}
 AppVersion={#Versao}
 AppVerName={#Nome} {#Versao}
 AppPublisher=AlexLucs
+AppPublisherURL=https://github.com/AlexLucs/monitor-precos
+AppSupportURL=https://github.com/AlexLucs/monitor-precos/issues
+AppUpdatesURL=https://github.com/AlexLucs/monitor-precos/releases
+AppCopyright=Copyright (c) 2026 AlexLucs, licença MIT
+; dados de versao do Setup.exe (Propriedades > Detalhes); instalador sem eles pesa
+; contra nas heuristicas de antivirus
+VersionInfoVersion={#Versao}
+VersionInfoProductVersion={#Versao}
+VersionInfoCompany=AlexLucs
+VersionInfoDescription=Instalador do {#Nome}
+VersionInfoProductName={#Nome}
+VersionInfoCopyright=Copyright (c) 2026 AlexLucs
+VersionInfoOriginalFileName=MonitorPrecos-Setup-{#Versao}.exe
 DefaultDirName={autopf}\{#Nome}
 DefaultGroupName={#Nome}
 DisableProgramGroupPage=yes

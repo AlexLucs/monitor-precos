@@ -207,11 +207,11 @@ impl ResumoChecagem {
         self
     }
 
-    /// Lado esquerdo da linha de status: "✓ 14:20 · 132 produtos · ▼2 ▲0 · ⚠1".
+    /// Lado esquerdo da linha de status: "✔ 14:20 · 132 produtos · ▼2 ▲0 · ⚠1".
     pub fn curto(&self) -> String {
         let mut t = format!(
             "{} {} · {} {} · ▼{} ▲{}",
-            if self.sem_rede { "⚠" } else { "✓" },
+            if self.sem_rede { "⚠" } else { "✔" },
             self.hora,
             self.produtos,
             if self.produtos == 1 {
@@ -556,7 +556,7 @@ mod testes {
         };
         let r = base(132, 14, 1, 3.24, true, false, "14:20").contar(&[&q, &q, &a, &n, &c]);
         assert_eq!((r.quedas, r.altas, r.outros), (2, 1, 2));
-        assert_eq!(r.curto(), "✓ 14:20 · 132 produtos · ▼2 ▲1 ★2 · ⚠1");
+        assert_eq!(r.curto(), "✔ 14:20 · 132 produtos · ▼2 ▲1 ★2 · ⚠1");
         assert!(r.dica().contains("1 de 14 pedidos sem resposta"));
         assert!(r.dica().contains("3,2 s"));
         assert_eq!(

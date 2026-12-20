@@ -2,6 +2,43 @@
 
 use nucleo::valores::{Medida, Unidade};
 
+/// Limite de tamanho dos campos de texto (caracteres).
+pub const LIMITE_CAMPO: usize = 200;
+pub const LIMITE_CEP: usize = 9;
+
+/// Texto colado da area de transferencia, seguro para um campo de uma linha:
+/// quebras e tabulacoes viram espaco, caracteres de controle e invisiveis
+/// (largura zero, direcao do texto, BOM) saem, espacos repetidos viram um so e o
+/// tamanho fica limitado a `LIMITE_CAMPO`.
+pub fn limpar_colado(t: &str) -> String {
+    let invisivel = |c: char| {
+        matches!(c,
+            '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{00AD}')
+    };
+    let mut s = String::new();
+    let mut espaco = false;
+    for c in t.chars() {
+        let c = if c.is_whitespace() { ' ' } else { c };
+        if c.is_control() || invisivel(c) {
+            continue;
+        }
+        if c == ' ' {
+            if espaco || s.is_empty() {
+                continue;
+            }
+            espaco = true;
+        } else {
+            espaco = false;
+        }
+        s.push(c);
+        if s.chars().count() >= LIMITE_CAMPO {
+            break;
+        }
+    }
+    s.trim_end().to_string()
+}
+
 /// Intervalo geral padrao (minutos) e limites aceitos.
 pub const INTERVALO_PADRAO: i64 = 60;
 pub const INTERVALO_MIN: i64 = 5;
@@ -225,6 +262,21 @@ pub fn nome_limpo(t: &str) -> String {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn colar_limpa_o_texto() {
+        assert_eq!(limpar_colado("  coca\r\nzero\t2l  "), "coca zero 2l");
+        assert_eq!(
+            limpar_colado("789\u{200B}490\u{202E}0701517\u{0}"),
+            "7894900701517"
+        );
+        assert_eq!(limpar_colado("\u{FEFF}café"), "café");
+        assert_eq!(
+            limpar_colado(&"a".repeat(500)).chars().count(),
+            LIMITE_CAMPO
+        );
+        assert_eq!(limpar_colado("\n\n"), "");
+    }
 
     #[test]
     fn precos_nos_formatos_brasileiro_e_americano() {
