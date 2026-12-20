@@ -167,6 +167,148 @@ fn agora_unix() -> i64 {
     chrono::Local::now().timestamp()
 }
 
+/// O que a linha de status mostra de uma checagem.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResumoChecagem {
+    /// "14:20".
+    pub hora: String,
+    pub automatica: bool,
+    pub produtos: usize,
+    pub quedas: usize,
+    pub altas: usize,
+    /// Outros avisos (campanha, sem estoque, volta).
+    pub outros: usize,
+    pub pedidos: usize,
+    pub sem_resposta: usize,
+    pub segundos: f64,
+    /// Nenhuma loja respondeu: tenta de novo em 5 min.
+    pub sem_rede: bool,
+}
+
+impl ResumoChecagem {
+    /// Separa os avisos em quedas, altas e outros.
+    pub fn contar(mut self, avisos: &[&nucleo::decisao::TipoAviso]) -> ResumoChecagem {
+        use nucleo::decisao::TipoAviso;
+        let (mut quedas, mut altas, mut outros) = (0, 0, 0);
+        for a in avisos {
+            match a {
+                TipoAviso::Preco {
+                    anterior: Some(x),
+                    novo,
+                } if novo < x => quedas += 1,
+                TipoAviso::Preco {
+                    anterior: Some(x),
+                    novo,
+                } if novo > x => altas += 1,
+                _ => outros += 1,
+            }
+        }
+        (self.quedas, self.altas, self.outros) = (quedas, altas, outros);
+        self
+    }
+
+    /// Lado esquerdo da linha de status: "✓ 14:20 · 132 produtos · ▼2 ▲0 · ⚠1".
+    pub fn curto(&self) -> String {
+        let mut t = format!(
+            "{} {} · {} {} · ▼{} ▲{}",
+            if self.sem_rede { "⚠" } else { "✓" },
+            self.hora,
+            self.produtos,
+            if self.produtos == 1 {
+                "produto"
+            } else {
+                "produtos"
+            },
+            self.quedas,
+            self.altas
+        );
+        if self.outros > 0 {
+            t.push_str(&format!(" ★{}", self.outros));
+        }
+        if self.sem_rede {
+            t.push_str(" · sem resposta, tento de novo em 5 min");
+        } else if self.sem_resposta > 0 {
+            t.push_str(&format!(" · ⚠{}", self.sem_resposta));
+        }
+        t
+    }
+
+    /// Detalhes ao passar o mouse.
+    pub fn dica(&self) -> String {
+        format!(
+            "Checagem {} às {} ({:.1} s)\n{} produtos checados\n▼ {} quedas de preço · ▲ {} altas\n\
+             ★ {} outros avisos (campanha, estoque)\n⚠ {} de {} pedidos sem resposta",
+            if self.automatica {
+                "automática"
+            } else {
+                "manual"
+            },
+            self.hora,
+            self.segundos,
+            self.produtos,
+            self.quedas,
+            self.altas,
+            self.outros,
+            self.sem_resposta,
+            self.pedidos
+        )
+        .replace('.', ",")
+    }
+
+    /// Texto do log (como antes da 0.5.0).
+    pub fn texto_log(&self) -> String {
+        let avisos = self.quedas + self.altas + self.outros;
+        format!(
+            "{} {}: {} produtos, {} {} em {:.1} s{}",
+            if self.automatica {
+                "checagem automática"
+            } else {
+                "checagem"
+            },
+            self.hora,
+            self.produtos,
+            avisos,
+            if avisos == 1 { "aviso" } else { "avisos" },
+            self.segundos,
+            if self.sem_rede {
+                " (sem resposta; tento de novo em 5 min)"
+            } else {
+                ""
+            }
+        )
+    }
+}
+
+/// Lado direito da linha de status: "próxima em 12 min (14:35)".
+pub fn texto_proxima(proxima: Option<i64>, agora: i64) -> String {
+    let Some(p) = proxima else {
+        return "sem checagem agendada".into();
+    };
+    let hora = chrono::DateTime::from_timestamp(p, 0)
+        .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_default();
+    let falta = p - agora;
+    if falta <= 60 {
+        return format!("próxima agora ({hora})");
+    }
+    let min = (falta + 59) / 60;
+    let quanto = if min < 60 {
+        format!("{min} min")
+    } else if min < 24 * 60 {
+        format!("{} h {} min", min / 60, min % 60)
+    } else {
+        let dia = chrono::DateTime::from_timestamp(p, 0)
+            .map(|d| {
+                d.with_timezone(&chrono::Local)
+                    .format("%d/%m %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default();
+        return format!("próxima em {dia}");
+    };
+    format!("próxima em {quanto} ({hora})")
+}
+
 pub enum Pedido {
     /// "Checar agora": todos os ativos.
     ChecarTudo,
@@ -177,8 +319,8 @@ pub enum Pedido {
 pub enum Evento {
     /// Uma checagem comecou (true) ou terminou (false).
     Checando(bool),
-    /// Resultado de uma checagem (texto para a barra de status).
-    Checagem(Result<String, String>),
+    /// Resultado de uma checagem (para a linha de status).
+    Checagem(Result<ResumoChecagem, String>),
     /// Proxima checagem prevista (unix) e avisos nao lidos.
     Situacao {
         proxima: Option<i64>,
@@ -308,7 +450,6 @@ fn rodada(
             }
         }
         let texto = r.map(|r| {
-            let avisos: usize = r.produtos.iter().map(|p| p.decisao.avisos.len()).sum();
             let sem_rede = !r.produtos.is_empty()
                 && r.produtos
                     .iter()
@@ -316,30 +457,30 @@ fn rodada(
             if sem_rede {
                 e.espera_ate = agora_unix() + ESPERA_SEM_REDE;
             }
-            format!(
-                "{} {}: {} produtos, {} {} em {:.1} s{}",
-                if tudo {
-                    "checagem"
-                } else {
-                    "checagem automática"
-                },
-                chrono::Local::now().format("%H:%M"),
-                r.produtos.len(),
-                avisos,
-                if avisos == 1 { "aviso" } else { "avisos" },
-                r.tempo.as_secs_f64(),
-                if sem_rede {
-                    " (sem resposta; tento de novo em 5 min)"
-                } else {
-                    ""
-                }
-            )
+            let avisos: Vec<&nucleo::decisao::TipoAviso> = r
+                .produtos
+                .iter()
+                .flat_map(|p| p.decisao.avisos.iter())
+                .collect();
+            ResumoChecagem {
+                hora: chrono::Local::now().format("%H:%M").to_string(),
+                automatica: !tudo,
+                produtos: r.produtos.len(),
+                quedas: 0,
+                altas: 0,
+                outros: 0,
+                pedidos: r.etapas.pedidos,
+                sem_resposta: r.etapas.erros,
+                segundos: r.tempo.as_secs_f64(),
+                sem_rede,
+            }
+            .contar(&avisos)
         });
         if texto.is_err() {
             e.espera_ate = agora_unix() + ESPERA_SEM_REDE;
         }
         if let Ok(t) = &texto {
-            crate::registro::checagem(t);
+            crate::registro::checagem(&t.texto_log());
         }
         ao_evento(Evento::Checagem(texto));
         ao_evento(Evento::Checando(false));
@@ -382,6 +523,62 @@ fn num_meta(b: &Banco, chave: &str, padrao: i64) -> i64 {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn resumo_da_checagem_para_o_status() {
+        use nucleo::decisao::TipoAviso;
+        let q = TipoAviso::Preco {
+            anterior: Some(1000),
+            novo: 900,
+        };
+        let a = TipoAviso::Preco {
+            anterior: Some(900),
+            novo: 950,
+        };
+        let n = TipoAviso::Preco {
+            anterior: None,
+            novo: 950,
+        };
+        let c = TipoAviso::CampanhaNova { titulos: vec![] };
+        let base = |produtos, pedidos, sem_resposta, segundos, automatica, sem_rede, hora: &str| {
+            ResumoChecagem {
+                hora: hora.into(),
+                automatica,
+                produtos,
+                quedas: 0,
+                altas: 0,
+                outros: 0,
+                pedidos,
+                sem_resposta,
+                segundos,
+                sem_rede,
+            }
+        };
+        let r = base(132, 14, 1, 3.24, true, false, "14:20").contar(&[&q, &q, &a, &n, &c]);
+        assert_eq!((r.quedas, r.altas, r.outros), (2, 1, 2));
+        assert_eq!(r.curto(), "✓ 14:20 · 132 produtos · ▼2 ▲1 ★2 · ⚠1");
+        assert!(r.dica().contains("1 de 14 pedidos sem resposta"));
+        assert!(r.dica().contains("3,2 s"));
+        assert_eq!(
+            r.texto_log(),
+            "checagem automática 14:20: 132 produtos, 5 avisos em 3.2 s"
+        );
+        let s = base(1, 4, 4, 1.0, false, true, "09:05").contar(&[]);
+        assert_eq!(
+            s.curto(),
+            "⚠ 09:05 · 1 produto · ▼0 ▲0 · sem resposta, tento de novo em 5 min"
+        );
+    }
+
+    #[test]
+    fn texto_da_proxima_checagem() {
+        assert_eq!(texto_proxima(None, 0), "sem checagem agendada");
+        let agora = 1_766_000_000;
+        assert!(texto_proxima(Some(agora + 30), agora).starts_with("próxima agora"));
+        assert!(texto_proxima(Some(agora + 12 * 60), agora).starts_with("próxima em 12 min ("));
+        assert!(texto_proxima(Some(agora + 125 * 60), agora).starts_with("próxima em 2 h 5 min ("));
+        assert!(texto_proxima(Some(agora + 3 * 86_400), agora).starts_with("próxima em "));
+    }
 
     #[test]
     fn grade_previsivel_e_espalhada() {

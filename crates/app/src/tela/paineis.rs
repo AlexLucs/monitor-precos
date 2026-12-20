@@ -167,12 +167,20 @@ impl App {
             .as_ref()
             .filter(|l| marcada.is_none_or(|m| m == l.checagem))
             .cloned();
-        if let Some(l) = lojas {
-            ui.add_space(8.0);
-            historico::tabela_lojas(ui, &c, &l, p);
-        }
+        // tabelas numa rolagem so, da largura toda, com a barra no extremo direito
         ui.add_space(8.0);
-        historico::tabela(ui, &c, &serie, p);
+        super::ate_a_borda(ui, 0.0, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("abaixo_grafico", c.barcode.clone()))
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    if let Some(l) = lojas {
+                        historico::tabela_lojas(ui, &c, &l, p);
+                        ui.add_space(12.0);
+                    }
+                    historico::tabela(ui, &c, &serie, p);
+                });
+        });
     }
 
     pub(super) fn comparar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &tema::Paleta) {

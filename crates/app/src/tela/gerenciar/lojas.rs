@@ -63,37 +63,64 @@ impl App {
         let n = self.ger.lojas.len();
         let mut mover: Option<(usize, usize)> = None;
         let mut mudou = false;
-        egui::ScrollArea::vertical().id_salt("lojas").max_height(ui.available_height() - 50.0).show(ui, |ui| {
-            egui::Grid::new("grade_lojas").striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
-                for h in ["Ordem", "Monitorar", "Loja", "Distância", "Situação"] {
-                    ui.label(RichText::new(h).strong().color(p.fraco));
-                }
-                ui.end_row();
-                for (i, l) in self.ger.lojas.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(i > 0, egui::Button::new("▲").small()).clicked() {
-                            mover = Some((i, i - 1));
-                        }
-                        if ui.add_enabled(i + 1 < n, egui::Button::new("▼").small()).clicked() {
-                            mover = Some((i, i + 1));
-                        }
-                    });
-                    mudou |= ui.checkbox(&mut l.loja.ativa, "").changed();
-                    ui.label(RichText::new(&l.loja.nome).color(if l.loja.ativa { p.texto } else { p.fraco }));
-                    ui.label(
-                        RichText::new(l.distancia.map(|d| format!("{:.1} km", d).replace('.', ",")).unwrap_or("—".into()))
-                            .color(p.fraco),
-                    );
-                    if l.disponivel {
-                        ui.label(RichText::new("entrega").color(VERDE));
-                    } else {
-                        ui.label(RichText::new("não entrega").color(VERMELHO)).on_hover_text(
-                            "não entrega no seu CEP; se estiver marcada, o preço é checado do mesmo jeito",
-                        );
+        crate::tela::ate_a_borda(ui, 50.0, |ui| {
+            use egui_extras::{Column, TableBuilder};
+            let altura = ui.available_height();
+            TableBuilder::new(ui)
+                .id_salt("grade_lojas")
+                .striped(true)
+                .max_scroll_height(altura)
+                .min_scrolled_height(0.0)
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .column(Column::auto().at_least(60.0))
+                .column(Column::auto().at_least(80.0))
+                .column(Column::remainder().at_least(200.0).clip(true))
+                .column(Column::auto().at_least(90.0))
+                .column(Column::auto().at_least(110.0))
+                .column(Column::exact(crate::tela::FOLGA_BARRA))
+                .header(24.0, |mut h| {
+                    for t in ["Ordem", "Monitorar", "Loja", "Distância", "Situação", ""] {
+                        h.col(|ui| {
+                            ui.label(RichText::new(t).strong().color(p.fraco));
+                        });
                     }
-                    ui.end_row();
-                }
-            });
+                })
+                .body(|mut corpo| {
+                    for (i, l) in self.ger.lojas.iter_mut().enumerate() {
+                        corpo.row(26.0, |mut r| {
+                            r.col(|ui| {
+                                if ui.add_enabled(i > 0, egui::Button::new("▲").small()).clicked() {
+                                    mover = Some((i, i - 1));
+                                }
+                                if ui.add_enabled(i + 1 < n, egui::Button::new("▼").small()).clicked() {
+                                    mover = Some((i, i + 1));
+                                }
+                            });
+                            r.col(|ui| {
+                                mudou |= ui.checkbox(&mut l.loja.ativa, "").changed();
+                            });
+                            r.col(|ui| {
+                                ui.label(RichText::new(&l.loja.nome).color(if l.loja.ativa { p.texto } else { p.fraco }));
+                            });
+                            r.col(|ui| {
+                                ui.label(
+                                    RichText::new(l.distancia.map(|d| format!("{:.1} km", d).replace('.', ",")).unwrap_or("—".into()))
+                                        .color(p.fraco),
+                                );
+                            });
+                            r.col(|ui| {
+                                if l.disponivel {
+                                    ui.label(RichText::new("entrega").color(VERDE));
+                                } else {
+                                    ui.label(RichText::new("não entrega").color(VERMELHO)).on_hover_text(
+                                        "não entrega no seu CEP; se estiver marcada, o preço é checado do mesmo jeito",
+                                    );
+                                }
+                            });
+                            r.col(|_| {});
+                        });
+                    }
+                });
             if n == 0 {
                 ui.label(RichText::new("nenhuma loja ainda; busque pelo CEP").color(p.fraco));
             }

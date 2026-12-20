@@ -36,49 +36,53 @@ pub struct Estatisticas {
 }
 
 impl Banco {
-    /// `desde`: inicio do periodo, "AAAA-MM-DD" (comparado com o comeco das datas).
-    pub fn estatisticas(&self, desde: &str) -> Res<Estatisticas> {
+    /// Periodo de `desde` a `ate`, inclusive, "AAAA-MM-DD" (comparado com o comeco das datas).
+    pub fn estatisticas(&self, desde: &str, ate: &str) -> Res<Estatisticas> {
         let c = &self.con;
         let um = |sql: &str| -> Res<i64> {
-            c.query_row(sql, params![desde], |r| r.get::<_, Option<i64>>(0))
+            c.query_row(sql, params![desde, ate], |r| r.get::<_, Option<i64>>(0))
                 .map(|v| v.unwrap_or(0))
                 .map_err(erro)
         };
         let mut e = Estatisticas {
-            checagens: um("SELECT COUNT(*) FROM checagens WHERE ?1 = ?1")?,
+            checagens: um("SELECT COUNT(*) FROM checagens WHERE ?1 = ?1 AND ?2 = ?2")?,
             checagens_periodo: um(
-                "SELECT COUNT(*) FROM checagens WHERE substr(inicio,1,10) >= ?1",
+                "SELECT COUNT(*) FROM checagens WHERE substr(inicio,1,10) BETWEEN ?1 AND ?2",
             )?,
             falhas_periodo: um(
-                "SELECT COUNT(*) FROM checagens WHERE substr(inicio,1,10) >= ?1 \
+                "SELECT COUNT(*) FROM checagens WHERE substr(inicio,1,10) BETWEEN ?1 AND ?2 \
                  AND pedidos > 0 AND erros >= pedidos",
             )?,
             pedidos_periodo: um(
-                "SELECT SUM(pedidos) FROM checagens WHERE substr(inicio,1,10) >= ?1",
+                "SELECT SUM(pedidos) FROM checagens WHERE substr(inicio,1,10) BETWEEN ?1 AND ?2",
             )?,
-            erros_periodo: um("SELECT SUM(erros) FROM checagens WHERE substr(inicio,1,10) >= ?1")?,
+            erros_periodo: um(
+                "SELECT SUM(erros) FROM checagens WHERE substr(inicio,1,10) BETWEEN ?1 AND ?2",
+            )?,
             produtos_ativos: um(
-                "SELECT COUNT(*) FROM produtos WHERE ativo = 1 AND removido = 0 AND ?1 = ?1",
+                "SELECT COUNT(*) FROM produtos WHERE ativo = 1 AND removido = 0 AND ?1 = ?1 AND ?2 = ?2",
             )?,
-            lojas_ativas: um("SELECT COUNT(*) FROM lojas WHERE ativa = 1 AND ?1 = ?1")?,
+            lojas_ativas: um("SELECT COUNT(*) FROM lojas WHERE ativa = 1 AND ?1 = ?1 AND ?2 = ?2")?,
             quedas_periodo: um(
-                "SELECT COUNT(*) FROM avisos WHERE substr(quando,1,10) >= ?1 \
+                "SELECT COUNT(*) FROM avisos WHERE substr(quando,1,10) BETWEEN ?1 AND ?2 \
                  AND anterior IS NOT NULL AND novo IS NOT NULL AND novo < anterior",
             )?,
             altas_periodo: um(
-                "SELECT COUNT(*) FROM avisos WHERE substr(quando,1,10) >= ?1 \
+                "SELECT COUNT(*) FROM avisos WHERE substr(quando,1,10) BETWEEN ?1 AND ?2 \
                  AND anterior IS NOT NULL AND novo IS NOT NULL AND novo > anterior",
             )?,
-            avisos: um("SELECT COUNT(*) FROM avisos WHERE ?1 = ?1")?,
-            nao_lidos: um("SELECT COUNT(*) FROM avisos WHERE lido = 0 AND ?1 = ?1")?,
-            notificados: um("SELECT COUNT(*) FROM avisos WHERE notificado = 1 AND ?1 = ?1")?,
+            avisos: um("SELECT COUNT(*) FROM avisos WHERE ?1 = ?1 AND ?2 = ?2")?,
+            nao_lidos: um("SELECT COUNT(*) FROM avisos WHERE lido = 0 AND ?1 = ?1 AND ?2 = ?2")?,
+            notificados: um(
+                "SELECT COUNT(*) FROM avisos WHERE notificado = 1 AND ?1 = ?1 AND ?2 = ?2",
+            )?,
             ..Estatisticas::default()
         };
         e.duracao_media = c
             .query_row(
                 "SELECT AVG((julianday(fim) - julianday(inicio)) * 86400.0) FROM checagens \
-                 WHERE substr(inicio,1,10) >= ?1 AND origem <> 'importada'",
-                params![desde],
+                 WHERE substr(inicio,1,10) BETWEEN ?1 AND ?2 AND origem <> 'importada'",
+                params![desde, ate],
                 |r| r.get::<_, Option<f64>>(0),
             )
             .map_err(erro)?;
@@ -91,11 +95,13 @@ impl Banco {
             .prepare(
                 "SELECT substr(inicio,1,10) d, COUNT(*), \
                  SUM(CASE WHEN pedidos > 0 AND erros >= pedidos THEN 1 ELSE 0 END) \
-                 FROM checagens WHERE substr(inicio,1,10) >= ?1 GROUP BY d ORDER BY d",
+                 FROM checagens WHERE substr(inicio,1,10) BETWEEN ?1 AND ?2 GROUP BY d ORDER BY d",
             )
             .map_err(erro)?;
         e.por_dia = s
-            .query_map(params![desde], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_map(params![desde, ate], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .map_err(erro)?
             .collect::<Result<_, _>>()
             .map_err(erro)?;
@@ -103,11 +109,11 @@ impl Banco {
             let sql = format!(
                 "SELECT COALESCE(p.nome, a.barcode), a.anterior, a.novo, a.quando FROM avisos a \
                  LEFT JOIN produtos p ON p.barcode = a.barcode \
-                 WHERE substr(a.quando,1,10) >= ?1 AND a.anterior > 0 AND a.novo IS NOT NULL \
+                 WHERE substr(a.quando,1,10) BETWEEN ?1 AND ?2 AND a.anterior > 0 AND a.novo IS NOT NULL \
                  AND a.novo {ordem} a.anterior \
                  ORDER BY ABS(a.novo - a.anterior) * 1.0 / a.anterior DESC LIMIT 1"
             );
-            match c.query_row(&sql, params![desde], |r| {
+            match c.query_row(&sql, params![desde, ate], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             }) {
                 Ok(m) => Ok(Some(m)),
@@ -120,9 +126,9 @@ impl Banco {
         e.mais_mudou = match c.query_row(
             "SELECT COALESCE(p.nome, a.barcode), COUNT(*) n FROM avisos a \
              LEFT JOIN produtos p ON p.barcode = a.barcode \
-             WHERE substr(a.quando,1,10) >= ?1 AND a.anterior IS NOT NULL AND a.novo IS NOT NULL \
+             WHERE substr(a.quando,1,10) BETWEEN ?1 AND ?2 AND a.anterior IS NOT NULL AND a.novo IS NOT NULL \
              AND a.novo <> a.anterior GROUP BY a.barcode ORDER BY n DESC LIMIT 1",
-            params![desde],
+            params![desde, ate],
             |r| Ok((r.get(0)?, r.get(1)?)),
         ) {
             Ok(m) => Some(m),
@@ -143,7 +149,7 @@ mod testes {
         let arq = std::env::temp_dir().join(format!("dados-est-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&arq);
         let mut b = Banco::abrir(&arq).expect("abre");
-        let vazio = b.estatisticas("2026-12-01").expect("vazio");
+        let vazio = b.estatisticas("2026-12-01", "9999-12-31").expect("vazio");
         assert_eq!(vazio.checagens, 0);
         assert_eq!(vazio.duracao_media, None);
         assert_eq!(vazio.maior_queda, None);
@@ -185,7 +191,7 @@ mod testes {
                         ({a}, '1', '2026-11-11T08:00', 'mudou', 900, 100, 'x', 0);"
             ))
             .unwrap();
-        let e = b.estatisticas("2026-12-01").expect("le");
+        let e = b.estatisticas("2026-12-01", "9999-12-31").expect("le");
         assert_eq!(
             (e.checagens, e.checagens_periodo, e.falhas_periodo),
             (3, 2, 1)
@@ -207,6 +213,11 @@ mod testes {
         assert_eq!(e.mais_mudou, Some(("Leite".into(), 2)));
         assert_eq!((e.avisos, e.nao_lidos), (3, 2));
         assert_eq!(e.primeira.as_deref(), Some("2026-11-20T08:00:00-03:00"));
+        // um dia so: so a queda do dia 10 e nenhuma checagem
+        let d10 = b.estatisticas("2026-12-10", "2026-12-10").expect("dia");
+        assert_eq!((d10.quedas_periodo, d10.altas_periodo), (1, 0));
+        assert_eq!((d10.checagens_periodo, d10.checagens), (0, 3));
+        assert!(d10.por_dia.is_empty());
         let _ = std::fs::remove_file(&arq);
     }
 }
