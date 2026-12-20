@@ -40,23 +40,33 @@ impl App {
         }
     }
 
-    /// Escolha do alerta sonoro: desligado, beep do Windows ou um arquivo.
+    fn pasta_sons(&self) -> std::path::PathBuf {
+        self.banco
+            .parent()
+            .map(|d| d.join(crate::som::PASTA))
+            .unwrap_or_else(|| std::path::PathBuf::from(crate::som::PASTA))
+    }
+
+    /// Escolha do alerta sonoro: desligado, beep do Windows ou um som guardado na
+    /// pasta dos dados (copia feita ao adicionar), com volume.
     pub(in crate::tela) fn linha_som(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        use crate::som::{EXTENSOES, META_SOM, Som};
+        use crate::som::{EXTENSOES, META_VOLUME, Som};
         let atual = crate::som::atual();
+        let pasta = self.pasta_sons();
+        let sons = crate::som::listar(&pasta);
         let mut novo: Option<Som> = None;
         ui.horizontal(|ui| {
             let texto = match &atual {
                 Som::Desligado => "desligado".to_string(),
                 Som::Beep => "beep do Windows".to_string(),
                 Som::Arquivo(p) => p
-                    .file_name()
+                    .file_stem()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_else(|| p.display().to_string()),
             };
             egui::ComboBox::from_id_salt("som")
                 .selected_text(texto)
-                .width(200.0)
+                .width(220.0)
                 .show_ui(ui, |ui| {
                     if ui
                         .selectable_label(atual == Som::Desligado, "desligado")
@@ -70,7 +80,35 @@ impl App {
                     {
                         novo = Some(Som::Beep);
                     }
-                    if ui.selectable_label(false, "escolher arquivo…").clicked() {
+                    if !sons.is_empty() {
+                        ui.separator();
+                    }
+                    for (nome, arq) in &sons {
+                        ui.horizontal(|ui| {
+                            let escolhido = atual == Som::Arquivo(arq.clone());
+                            if ui
+                                .add(
+                                    egui::Button::selectable(escolhido, nome.as_str())
+                                        .min_size(egui::vec2(150.0, 0.0)),
+                                )
+                                .clicked()
+                            {
+                                novo = Some(Som::Arquivo(arq.clone()));
+                            }
+                            if ui.small_button("▶").on_hover_text("ouvir").clicked() {
+                                crate::som::tocar(&Som::Arquivo(arq.clone()));
+                            }
+                            if ui
+                                .small_button(RichText::new("×").color(VERMELHO))
+                                .on_hover_text("remover este som")
+                                .clicked()
+                            {
+                                self.ger.som_apagar = Some((nome.clone(), arq.clone()));
+                            }
+                        });
+                    }
+                    ui.separator();
+                    if ui.selectable_label(false, "adicionar som…").clicked() {
                         let filtro = EXTENSOES
                             .iter()
                             .map(|e| format!("*.{e}"))
@@ -84,7 +122,15 @@ impl App {
                             "",
                             None,
                         ) {
-                            novo = Some(Som::Arquivo(p));
+                            let nome = p
+                                .file_stem()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            self.ger.som_novo = Some(super::SomNovo {
+                                origem: p,
+                                nome,
+                                erro: None,
+                            });
                         }
                     }
                 });
@@ -94,15 +140,132 @@ impl App {
             {
                 crate::som::tocar(&atual);
             }
+            ui.add_space(12.0);
+            ui.label("Volume");
+            let mut v = crate::som::volume();
+            let r = ui.add_enabled(
+                atual != Som::Desligado,
+                egui::Slider::new(&mut v, 0..=100).suffix("%"),
+            );
+            if r.changed() {
+                crate::som::definir_volume(v);
+            }
+            // grava ao soltar (ou a cada passo pelo teclado)
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                let t = crate::som::volume().to_string();
+                self.executar(ctx, move |b| {
+                    gravar_ajuste(b, META_VOLUME, &t).map(|_| "ajustes salvos".to_string())
+                });
+            }
         });
         if let Some(s) = novo
             && s != atual
         {
-            let v = s.gravar();
-            crate::som::definir(s);
-            self.executar(ctx, move |b| {
-                gravar_ajuste(b, META_SOM, &v).map(|_| "ajustes salvos".to_string())
+            self.gravar_som(ctx, s);
+        }
+        self.janela_som_novo(ctx, &pasta);
+        self.janela_som_apagar(ctx, &pasta);
+    }
+
+    fn gravar_som(&mut self, ctx: &egui::Context, s: crate::som::Som) {
+        let v = s.gravar();
+        crate::som::definir(s);
+        self.executar(ctx, move |b| {
+            gravar_ajuste(b, crate::som::META_SOM, &v).map(|_| "ajustes salvos".to_string())
+        });
+    }
+
+    /// Pede o nome do som escolhido e copia para a pasta dos sons.
+    fn janela_som_novo(&mut self, ctx: &egui::Context, pasta: &std::path::Path) {
+        let Some(sn) = &mut self.ger.som_novo else {
+            return;
+        };
+        let (mut ok, mut fechar) = (false, false);
+        let r = egui::Modal::new(egui::Id::unique("som_novo")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new("Nome do som").font(negrito(18.0)));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!(
+                    "Uma cópia de {} fica na pasta dos dados; o original não muda.",
+                    sn.origem
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                ))
+                .color(ui.visuals().weak_text_color()),
+            );
+            ui.add_space(6.0);
+            let t = ui.add(
+                egui::TextEdit::singleline(&mut sn.nome)
+                    .hint_text("ex.: Sino")
+                    .desired_width(f32::INFINITY),
+            );
+            if !t.has_focus() && sn.erro.is_none() && ui.memory(|m| m.focused().is_none()) {
+                t.request_focus();
+            }
+            if t.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                ok = true;
+            }
+            if let Some(e) = &sn.erro {
+                ui.label(RichText::new(e).color(VERMELHO));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ok |= ui
+                    .add(
+                        egui::Button::new(RichText::new("Adicionar").color(Color32::WHITE))
+                            .fill(AZUL),
+                    )
+                    .clicked();
+                fechar = ui.button("Cancelar").clicked();
             });
+        });
+        if ok {
+            match crate::som::copiar(pasta, &sn.origem, &sn.nome) {
+                Ok(destino) => {
+                    self.ger.som_novo = None;
+                    self.gravar_som(ctx, crate::som::Som::Arquivo(destino));
+                }
+                Err(e) => sn.erro = Some(e),
+            }
+        } else if fechar || r.should_close() {
+            self.ger.som_novo = None;
+        }
+    }
+
+    /// Confirma e apaga a copia do som.
+    fn janela_som_apagar(&mut self, ctx: &egui::Context, pasta: &std::path::Path) {
+        let Some((nome, arq)) = self.ger.som_apagar.clone() else {
+            return;
+        };
+        let (mut ok, mut fechar) = (false, false);
+        let r = egui::Modal::new(egui::Id::unique("som_apagar")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new(format!("Remover o som \"{nome}\"?")).font(negrito(18.0)));
+            ui.add_space(4.0);
+            ui.label("A cópia é apagada da pasta dos dados. O arquivo original não muda.");
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ok = ui
+                    .button(RichText::new("Remover").color(VERMELHO))
+                    .clicked();
+                fechar = ui.button("Cancelar").clicked();
+            });
+        });
+        if ok {
+            self.ger.som_apagar = None;
+            match crate::som::remover(pasta, &arq) {
+                Ok(()) => {
+                    if crate::som::atual() == crate::som::Som::Arquivo(arq) {
+                        self.gravar_som(ctx, crate::som::Som::Beep);
+                    }
+                    self.status = format!("som \"{nome}\" removido");
+                }
+                Err(e) => self.ger.erro_ajustes = Some(e),
+            }
+        } else if fechar || r.should_close() {
+            self.ger.som_apagar = None;
         }
     }
 
@@ -339,14 +502,9 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(300));
             }
         }
-        self.sobre(ui, p);
     }
 
     pub(in crate::tela) fn sobre(&mut self, ui: &mut egui::Ui, p: &Paleta) {
-        ui.add_space(24.0);
-        ui.separator();
-        ui.label(RichText::new("Sobre").font(negrito(16.0)).color(p.texto));
-        ui.add_space(4.0);
         let pasta = self
             .banco
             .parent()

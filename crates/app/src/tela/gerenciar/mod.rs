@@ -104,8 +104,18 @@ struct Remocao {
     apagar: bool,
 }
 
+/// Som escolhido no disco, esperando o nome.
+pub(in crate::tela) struct SomNovo {
+    origem: std::path::PathBuf,
+    nome: String,
+    erro: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Gerenciar {
+    som_novo: Option<SomNovo>,
+    /// Som a remover (nome, arquivo), esperando a confirmacao.
+    som_apagar: Option<(String, std::path::PathBuf)>,
     produtos: Vec<ProdutoGerenciar>,
     lojas_db: Vec<LojaGerenciar>,
     avisos: Vec<AvisoDb>,

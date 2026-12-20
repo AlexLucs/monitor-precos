@@ -7,6 +7,7 @@ pub mod gerenciar;
 pub mod historico;
 pub mod modelo;
 mod paineis;
+mod sobre;
 pub mod tema;
 pub mod vitrine;
 
@@ -33,6 +34,7 @@ enum Aba {
     Lojas,
     Ajustes,
     Estatisticas,
+    Sobre,
 }
 
 struct Info {
@@ -50,7 +52,7 @@ enum Msg {
     AbrirAvisos,
     /// Avisos pausados ate (unix); 0 = ligados.
     Pausa(i64),
-    Estatisticas(Result<dados::Estatisticas, String>),
+    Estatisticas(Result<Box<estatisticas::Pacote>, String>),
 }
 
 pub struct App {
@@ -67,6 +69,8 @@ pub struct App {
     erro: Option<String>,
     checando: bool,
     status: String,
+    /// Detalhes da ultima checagem (passar o mouse no status).
+    status_dica: Option<String>,
     fotos: HashMap<String, String>,
     fotos_pedidas: HashSet<String>,
     selecionado: Option<String>,
@@ -230,6 +234,7 @@ impl App {
             erro: None,
             checando: false,
             status: String::new(),
+            status_dica: None,
             fotos: HashMap::new(),
             fotos_pedidas: HashSet::new(),
             selecionado: None,
@@ -416,7 +421,10 @@ impl App {
                 }
                 Msg::Agenda(Evento::Checagem(r)) => {
                     match r {
-                        Ok(t) => self.status = t,
+                        Ok(t) => {
+                            self.status = t.curto();
+                            self.status_dica = Some(t.dica());
+                        }
                         Err(e) => {
                             crate::registro::erro(&format!("checagem: {e}"));
                             self.status = format!("erro na checagem: {e}")
@@ -435,7 +443,16 @@ impl App {
                 Msg::AbrirAvisos => self.aba = Aba::Avisos,
                 Msg::Estatisticas(r) => {
                     self.est.carregando = false;
-                    self.est.dados = Some(r);
+                    // pedido antigo (periodo ou dia mudou no meio): pede de novo
+                    let atual = r.as_ref().is_ok_and(|k| {
+                        k.dias == self.est.dias() && k.dia.as_ref().map(|d| d.0) == self.est.dia
+                    });
+                    if !atual {
+                        self.est.pedido_em = None;
+                    }
+                    if r.is_err() || atual || self.est.dados.is_none() {
+                        self.est.dados = Some(r);
+                    }
                 }
                 Msg::Pausa(ate) => {
                     self.pausado_ate = ate;
@@ -537,6 +554,7 @@ impl App {
                         (Aba::Lojas, "Lojas"),
                         (Aba::Ajustes, "Ajustes"),
                         (Aba::Estatisticas, "Estatísticas"),
+                        (Aba::Sobre, "Sobre"),
                     ] {
                         if aba == Aba::Estatisticas && !self.est.ligada {
                             continue;
@@ -631,12 +649,39 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::symmetric(20, 4)),
             )
             .show(ui, |ui| {
-                let t = match (&self.erro, self.carregando) {
-                    (Some(e), _) => format!("erro: {e}"),
-                    (None, true) => "carregando…".into(),
-                    _ => self.status.clone(),
-                };
-                ui.label(RichText::new(maiuscula(&t)).size(13.0).color(p.fraco));
+                ui.horizontal(|ui| {
+                    // esquerda: o que esta acontecendo ou o resultado da ultima checagem
+                    if self.checando {
+                        ui.spinner();
+                    }
+                    let t = match (&self.erro, self.carregando) {
+                        (Some(e), _) => format!("erro: {e}"),
+                        (None, true) => "carregando…".into(),
+                        _ if self.status.is_empty() => ultima_checagem(&self.cartoes),
+                        _ => self.status.clone(),
+                    };
+                    let r = ui.label(RichText::new(maiuscula(&t)).size(13.0).color(p.fraco));
+                    if let Some(d) = &self.status_dica
+                        && !self.checando
+                    {
+                        r.on_hover_text(d);
+                    }
+                    // direita, fixa: proxima checagem e pausa dos avisos
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let agora = chrono::Local::now().timestamp();
+                        let mut dir = crate::agenda::texto_proxima(self.proxima, agora);
+                        if self.pausado_ate > agora {
+                            dir = format!(
+                                "avisos {} · {dir}",
+                                crate::agenda::texto_pausa(self.pausado_ate)
+                            );
+                        }
+                        ui.label(RichText::new(dir).size(13.0).color(p.fraco));
+                    });
+                });
+                // a contagem "proxima em N min" anda sozinha
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(30));
             });
         egui::CentralPanel::default()
             .frame(
@@ -653,9 +698,33 @@ impl eframe::App for App {
                 Aba::Lojas => self.aba_lojas(ui, ctx, &p),
                 Aba::Ajustes => self.aba_ajustes(ui, ctx, &p),
                 Aba::Estatisticas => self.aba_estatisticas(ui, ctx, &p),
+                Aba::Sobre => self.aba_sobre(ui, &p),
             });
     }
 }
+
+/// Area que vai da posicao atual ate a borda direita da janela (passa por cima da
+/// margem do painel), para a barra de rolagem ficar no extremo direito do app.
+/// `folga_baixo`: altura deixada livre embaixo (botoes depois da lista).
+pub(super) fn ate_a_borda<R>(
+    ui: &mut egui::Ui,
+    folga_baixo: f32,
+    f: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let mut r = ui.available_rect_before_wrap();
+    r.max.x = ui.ctx().content_rect().right();
+    r.max.y = (r.max.y - folga_baixo).max(r.min.y + 60.0);
+    let mut clip = ui.clip_rect();
+    clip.max.x = r.max.x;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+        ui.set_clip_rect(clip);
+        f(ui)
+    })
+    .inner
+}
+
+/// Espaco no fim de cada linha para o texto nao ficar sob a barra de rolagem.
+pub(super) const FOLGA_BARRA: f32 = 18.0;
 
 fn ler_vitrine(banco: &Path) -> Result<(Vec<Cartao>, Info), String> {
     let b = Banco::abrir(banco)?;
@@ -889,6 +958,16 @@ pub fn maiuscula(t: &str) -> String {
 }
 
 /// Dica do icone da bandeja.
+/// Status antes da primeira checagem desta sessao: hora da mais recente gravada.
+fn ultima_checagem(cartoes: &[Cartao]) -> String {
+    cartoes
+        .iter()
+        .filter_map(|c| c.quando.as_deref())
+        .max()
+        .map(|q| format!("última checagem {}", modelo::data_curta(q)))
+        .unwrap_or_default()
+}
+
 pub fn texto_dica(proxima: Option<i64>, nao_lidos: i64) -> String {
     let mut t = String::from("Monitor de Preços");
     if let Some(p) = proxima.and_then(|p| chrono::DateTime::from_timestamp(p, 0)) {
@@ -909,20 +988,35 @@ pub fn abrir(
     let (rgba, n) = sistema::icone_rgba();
     // ajustes que valem antes da janela: log, som e onde a janela estava
     let meta = |b: &Banco, k: &str| b.meta(k).ok().flatten();
-    let (log, som, geo, pausa) = match Banco::abrir(&banco) {
-        Ok(b) => (
-            meta(&b, crate::registro::META_LOG),
-            meta(&b, crate::som::META_SOM),
-            meta(&b, META_JANELA),
-            crate::agenda::pausa_gravada(&b),
-        ),
-        Err(_) => (None, None, None, 0),
+    let pasta_sons = banco
+        .parent()
+        .map(|d| d.join(crate::som::PASTA))
+        .unwrap_or_else(|| PathBuf::from(crate::som::PASTA));
+    let (log, som, volume, geo, pausa) = match Banco::abrir(&banco) {
+        Ok(b) => {
+            let mut som = crate::som::Som::ler(meta(&b, crate::som::META_SOM).as_deref());
+            // som escolhido antes da 0.5.0 (fora da pasta): passa a usar uma copia
+            if let Some(novo) = crate::som::trazer_para_pasta(&pasta_sons, &som)
+                && b.gravar_meta(crate::som::META_SOM, &novo.gravar()).is_ok()
+            {
+                som = novo;
+            }
+            (
+                meta(&b, crate::registro::META_LOG),
+                som,
+                meta(&b, crate::som::META_VOLUME),
+                meta(&b, META_JANELA),
+                crate::agenda::pausa_gravada(&b),
+            )
+        }
+        Err(_) => (None, crate::som::Som::Beep, None, None, 0),
     };
     sistema::PAUSA_ATE.store(pausa, std::sync::atomic::Ordering::SeqCst);
     if log.as_deref() == Some("1") {
         crate::registro::configurar(banco.parent().map(Path::to_path_buf));
     }
-    crate::som::definir(crate::som::Som::ler(som.as_deref()));
+    crate::som::definir(som);
+    crate::som::definir_volume(crate::som::ler_volume(volume.as_deref()));
     crate::registro::gravar(
         "app",
         &format!(

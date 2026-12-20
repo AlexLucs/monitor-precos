@@ -320,6 +320,39 @@ pub fn grafico_produto(
 
 /// Precos de todas as lojas que tinham o produto numa checagem, como no feed antigo:
 /// menor preco em negrito, seta comparando com a checagem anterior da mesma loja.
+/// Espaco entre colunas das tabelas abaixo do grafico.
+const ESPACO_COL: f32 = 24.0;
+
+/// Larguras das colunas para a tabela ocupar `largura` (menos a folga da barra).
+/// `primeira_larga`: a primeira coluna (nome) fica com o que sobra; senao, todas iguais.
+pub fn larguras_colunas(largura: f32, n: usize, primeira_larga: bool) -> Vec<f32> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let util = (largura - super::FOLGA_BARRA - ESPACO_COL * (n as f32 - 1.0)).max(n as f32 * 60.0);
+    if primeira_larga && n > 1 {
+        let outra = 110.0_f32;
+        let primeira = (util - outra * (n as f32 - 1.0)).max(160.0);
+        std::iter::once(primeira)
+            .chain(std::iter::repeat_n(outra, n - 1))
+            .collect()
+    } else {
+        vec![util / n as f32; n]
+    }
+}
+
+/// Cabecalho de coluna que fixa a largura dela.
+fn cabecalho(ui: &mut egui::Ui, t: &str, largura: f32, p: &Paleta) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(largura, 18.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(largura);
+            ui.label(RichText::new(t).font(negrito(12.0)).color(p.fraco));
+        },
+    );
+}
+
 pub fn tabela_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta) {
     ui.label(
         RichText::new(format!("Lojas em {}", data_hora(&pl.quando)))
@@ -337,17 +370,16 @@ pub fn tabela_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta)
         cab.push(format!("R$/{}", sigla(u)));
     }
     cab.push("Estoque".into());
-    egui::ScrollArea::vertical()
-        .id_salt(("lojas", c.barcode.clone()))
-        .max_height(200.0)
-        .show(ui, |ui| {
+    let larguras = larguras_colunas(ui.available_width(), cab.len(), true);
+    {
+        {
             egui::Grid::new(("grade_lojas", c.barcode.clone()))
                 .striped(true)
                 .num_columns(cab.len())
-                .spacing([24.0, 6.0])
+                .spacing([ESPACO_COL, 6.0])
                 .show(ui, |ui| {
-                    for t in &cab {
-                        ui.label(RichText::new(t).font(negrito(12.0)).color(p.fraco));
+                    for (t, w) in cab.iter().zip(&larguras) {
+                        cabecalho(ui, t, *w, p);
                     }
                     ui.end_row();
                     for l in &pl.linhas {
@@ -392,7 +424,8 @@ pub fn tabela_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta)
                         ui.end_row();
                     }
                 });
-        });
+        }
+    }
 }
 
 pub fn grafico_comparar(ui: &mut egui::Ui, itens: &[(&Cartao, &[PontoSerie])], p: &Paleta) {
@@ -460,16 +493,17 @@ pub fn tabela(ui: &mut egui::Ui, c: &Cartao, serie: &[PontoSerie], p: &Paleta) {
         v.map(|v| format!("R$ {}", reais(v)))
             .unwrap_or("sem estoque".into())
     };
-    egui::ScrollArea::vertical()
-        .id_salt(("tabela", c.barcode.clone()))
-        .show(ui, |ui| {
+    let larguras = larguras_colunas(ui.available_width(), 5, false);
+    {
+        {
             egui::Grid::new(("grade", c.barcode.clone()))
                 .striped(true)
                 .num_columns(5)
-                .spacing([24.0, 6.0])
+                .spacing([ESPACO_COL, 6.0])
                 .show(ui, |ui| {
-                    for t in ["Dia", "Menor", "Maior", "Último", "Checagens"] {
-                        ui.label(RichText::new(t).font(negrito(12.0)).color(p.fraco));
+                    let cab = ["Dia", "Menor", "Maior", "Último", "Checagens"];
+                    for (t, w) in cab.iter().zip(&larguras) {
+                        cabecalho(ui, t, *w, p);
                     }
                     ui.end_row();
                     for d in dias_.iter().rev() {
@@ -486,7 +520,8 @@ pub fn tabela(ui: &mut egui::Ui, c: &Cartao, serie: &[PontoSerie], p: &Paleta) {
                         ui.end_row();
                     }
                 });
-        });
+        }
+    }
 }
 
 /// Pede as series que faltam; devolve as que ja estao carregadas.
@@ -500,6 +535,21 @@ pub fn series_de<'a>(
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn colunas_ocupam_a_largura() {
+        let soma = |v: &[f32]| v.iter().sum::<f32>() + ESPACO_COL * (v.len() as f32 - 1.0);
+        let l = larguras_colunas(1000.0, 5, false);
+        assert!((soma(&l) - (1000.0 - crate::tela::FOLGA_BARRA)).abs() < 0.5);
+        let l = larguras_colunas(1000.0, 4, true);
+        assert!(l[0] > l[1]);
+        assert!((soma(&l) - (1000.0 - crate::tela::FOLGA_BARRA)).abs() < 0.5);
+        assert_eq!(
+            larguras_colunas(100.0, 4, true)[0],
+            160.0,
+            "estreita: minimo do nome"
+        );
+    }
 
     #[test]
     fn clique_marca_so_o_ponto_mais_perto() {

@@ -154,7 +154,7 @@ fn cartao(
     }
     y += 8.0;
 
-    // nome, "de" riscado, preco
+    // nome e preco (o "de" da loja nao aparece no cartao)
     let nome = pt.layout(c.nome.clone(), negrito(14.0), p.texto, dentro.width());
     let nome_h = nome.size().y.min(38.0);
     pt.with_clip_rect(Rect::from_min_size(
@@ -163,20 +163,7 @@ fn cartao(
     ))
     .galley(pos2(dentro.left(), y), nome, p.texto);
     y += nome_h + 4.0;
-    if let Some(de) = c.de.filter(|de| c.menor.is_some_and(|m| *de > m)) {
-        let r = pt.text(
-            pos2(dentro.left(), y),
-            Align2::LEFT_TOP,
-            format!("R$ {}", reais(de)),
-            FontId::proportional(12.0),
-            p.fraco,
-        );
-        pt.line_segment(
-            [pos2(r.left(), r.center().y), pos2(r.right(), r.center().y)],
-            Stroke::new(1.0, p.fraco),
-        );
-    }
-    y += 16.0;
+    y += 4.0;
     match c.menor {
         Some(m) => {
             let r = pt.text(
