@@ -11,6 +11,13 @@
   #define Icone "..\target\monitor-precos.ico"
 #endif
 
+; VersionInfoVersion so aceita numeros (a CI passa "0.0.0-teste"): tira o sufixo
+#if Pos("-", Versao) > 0
+  #define VersaoNum Copy(Versao, 1, Pos("-", Versao) - 1)
+#else
+  #define VersaoNum Versao
+#endif
+
 #define Nome "Monitor de Preços"
 #define Exe "monitor-precos.exe"
 #define Aumid "AlexLucs.MonitorPrecos"
@@ -27,8 +34,8 @@ AppUpdatesURL=https://github.com/AlexLucs/monitor-precos/releases
 AppCopyright=Copyright (c) 2026 AlexLucs, licença MIT
 ; dados de versao do Setup.exe (Propriedades > Detalhes); instalador sem eles pesa
 ; contra nas heuristicas de antivirus
-VersionInfoVersion={#Versao}
-VersionInfoProductVersion={#Versao}
+VersionInfoVersion={#VersaoNum}
+VersionInfoProductVersion={#VersaoNum}
 VersionInfoCompany=AlexLucs
 VersionInfoDescription=Instalador do {#Nome}
 VersionInfoProductName={#Nome}
