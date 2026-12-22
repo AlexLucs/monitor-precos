@@ -10,6 +10,17 @@ pub enum Unidade {
     Un,
 }
 
+impl Unidade {
+    /// Texto curto, tambem usado no banco.
+    pub fn sigla(self) -> &'static str {
+        match self {
+            Unidade::L => "L",
+            Unidade::Kg => "kg",
+            Unidade::Un => "un",
+        }
+    }
+}
+
 /// Medida ja convertida para a unidade base (1500 ML = 1,5 L).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Medida {
@@ -90,6 +101,27 @@ pub fn escapar(s: &str) -> String {
         }
     }
     saida
+}
+
+/// "AAAA-MM-DDTHH:MM..." como "DD/MM/AAAA HH:MM"; texto fora do formato volta igual.
+pub fn data_hora(quando: &str) -> String {
+    match (
+        quando.get(..4),
+        quando.get(5..7),
+        quando.get(8..10),
+        quando.get(11..16),
+    ) {
+        (Some(a), Some(m), Some(d), Some(h)) => format!("{d}/{m}/{a} {h}"),
+        _ => quando.to_string(),
+    }
+}
+
+/// FNV-1a de 64 bits: resumo curto e estavel entre versoes, sem dependencia. Nao e
+/// criptografico (para isso o app usa SHA-256).
+pub fn fnv1a(texto: &str) -> u64 {
+    texto.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// Codigo de barras aceito: so digitos, de 1 a 20 (granel usa codigos curtos, como 8183).
@@ -207,5 +239,14 @@ mod testes {
             palavras("Coca-Cola Zero 2L"),
             vec!["coca", "cola", "zero", "2l"]
         );
+    }
+
+    #[test]
+    fn data_e_resumo() {
+        assert_eq!(data_hora("2026-12-16T08:35:00-03:00"), "16/12/2026 08:35");
+        assert_eq!(data_hora("lixo"), "lixo");
+        assert_eq!(fnv1a(""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a("a"), 0xaf63_dc4c_8601_ec8c);
+        assert_ne!(fnv1a("https://x/a.png"), fnv1a("https://x/b.png"));
     }
 }

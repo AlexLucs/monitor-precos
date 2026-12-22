@@ -2,6 +2,7 @@
 //! Leituras do banco, fotos e checagem rodam em threads; a tela so recebe mensagens.
 
 mod campo;
+mod disco;
 pub mod estatisticas;
 pub mod formulario;
 pub mod gerenciar;
@@ -43,11 +44,18 @@ struct Info {
     tem_local: bool,
 }
 
+/// Serie de cada produto e quantos pontos ficaram de fora por estarem em outra unidade.
+type Series = (HashMap<String, Vec<PontoSerie>>, HashMap<String, usize>);
+
 enum Msg {
     Vitrine(Result<(Vec<Cartao>, Info), String>),
-    Series(u64, Result<HashMap<String, Vec<PontoSerie>>, String>),
+    Series(u64, Result<Series, String>),
     Lojas(u64, Result<Option<dados::PrecosLojas>, String>),
     Foto(String, String),
+    /// Foto que nao baixou: tenta de novo na proxima leitura da vitrine.
+    FotoFalhou(String),
+    Disco(disco::Disco),
+    Exportado(Result<(PathBuf, PathBuf), String>),
     Ger(gerenciar::MsgG),
     Agenda(crate::agenda::Evento),
     AbrirAvisos,
@@ -78,12 +86,15 @@ pub struct App {
     periodo: i64,
     por_unidade: bool,
     series: HashMap<String, Vec<PontoSerie>>,
+    fora_da_base: HashMap<String, usize>,
     pedido_series: u64,
     chave_series: (Vec<String>, i64),
     /// Precos por loja do produto aberto no historico.
     lojas_prod: Option<dados::PrecosLojas>,
     pedido_lojas: u64,
     chave_lojas: Option<(String, Option<i64>)>,
+    /// Leitura do grafico que falhou: quando tentar de novo.
+    tentar_em: Option<std::time::Instant>,
     comparar: Vec<String>,
     ger: gerenciar::Gerenciar,
     agenda: crate::agenda::Agenda,
@@ -100,6 +111,9 @@ pub struct App {
     /// Ultima exportacao (html, csv), para oferecer abrir.
     exportado: Option<(PathBuf, PathBuf)>,
     est: estatisticas::EstadoEst,
+    disco: disco::EstadoDisco,
+    /// Janela na tela: nem minimizada, nem escondida na bandeja.
+    visivel: bool,
     iniciado: std::time::Instant,
 }
 
@@ -150,6 +164,13 @@ impl Geometria {
     }
 }
 
+/// Canto da janela gravado; sem ele (ou num monitor que saiu), perto do canto da tela.
+fn lugar(geometria: &str) -> (f32, f32) {
+    Geometria::ler(geometria)
+        .filter(|g| sistema::cabe_na_tela(g.x as i32, g.y as i32, g.w as i32, g.h as i32))
+        .map_or((80.0, 60.0), |g| (g.x, g.y))
+}
+
 /// Inicio do periodo da vitrine (minigraficos de 30 dias).
 const DIAS_VITRINE: i64 = 30;
 
@@ -188,7 +209,7 @@ impl App {
                     let _ = tx.send(Msg::AbrirAvisos);
                     sistema::mostrar(janela);
                     ctx.request_repaint();
-                });
+                })
             },
         );
         let pedidos = std::sync::Mutex::new(agenda.tx.clone());
@@ -219,8 +240,23 @@ impl App {
                 }
             }
             ctx_b.request_repaint();
-        })
-        .ok();
+        });
+        let (bandeja, status) = match bandeja {
+            Ok(b) => (Some(b), String::new()),
+            Err(e) => {
+                crate::registro::erro(&format!("ícone da bandeja: {e}"));
+                (None, "o ícone da bandeja não pôde ser criado".to_string())
+            }
+        };
+        // sem o icone nao haveria como abrir a janela: ela aparece mesmo no inicio
+        // escondido (nasceu fora da tela)
+        let esconder = bandeja_inicio && bandeja.is_some();
+        if bandeja_inicio && !esconder {
+            let (x, y) = lugar(&geometria);
+            let ctx = &cc.egui_ctx;
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        }
         let mut app = App {
             banco,
             tx,
@@ -234,7 +270,7 @@ impl App {
             carregando: false,
             erro: None,
             checando: false,
-            status: String::new(),
+            status,
             status_dica: None,
             fotos: HashMap::new(),
             fotos_pedidas: HashSet::new(),
@@ -242,11 +278,13 @@ impl App {
             periodo: 30,
             por_unidade: false,
             series: HashMap::new(),
+            fora_da_base: HashMap::new(),
             pedido_series: 0,
             chave_series: (Vec::new(), 0),
             lojas_prod: None,
             pedido_lojas: 0,
             chave_lojas: None,
+            tentar_em: None,
             comparar: Vec::new(),
             ger: gerenciar::Gerenciar::default(),
             agenda,
@@ -254,11 +292,13 @@ impl App {
             bandeja,
             proxima: None,
             pausado_ate: sistema::PAUSA_ATE.load(std::sync::atomic::Ordering::SeqCst),
-            esconder_quadros: if bandeja_inicio { 3 } else { 0 },
+            esconder_quadros: if esconder { 3 } else { 0 },
             geometria_salva: geometria,
             geometria_nova: None,
             exportado: None,
             est: estatisticas::EstadoEst::default(),
+            disco: disco::EstadoDisco::default(),
+            visivel: !bandeja_inicio,
             iniciado: std::time::Instant::now(),
         };
         app.carregar(&cc.egui_ctx);
@@ -276,7 +316,24 @@ impl App {
         });
     }
 
+    /// Uma leitura do grafico que falhou (banco ocupado, por exemplo) e pedida de novo
+    /// depois de alguns segundos, nao a cada quadro.
+    fn tentar_de_novo(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.tentar_em else {
+            return;
+        };
+        let agora = std::time::Instant::now();
+        if agora >= t {
+            self.tentar_em = None;
+            self.chave_series = (Vec::new(), 0);
+            self.chave_lojas = None;
+        } else {
+            ctx.request_repaint_after(t - agora);
+        }
+    }
+
     fn pedir_series(&mut self, ctx: &egui::Context, bcs: Vec<String>) {
+        self.tentar_de_novo(ctx);
         let chave = (bcs.clone(), self.periodo);
         if self.chave_series == chave {
             return;
@@ -293,12 +350,13 @@ impl App {
         std::thread::spawn(move || {
             let r = (|| {
                 let b = Banco::abrir(&banco)?;
-                let mut m = HashMap::new();
+                let (mut m, mut fora) = (HashMap::new(), HashMap::new());
                 for bc in bcs {
-                    let s = b.serie(&bc, &desde)?;
+                    let mut s = b.serie(&bc, &desde)?;
+                    fora.insert(bc.clone(), modelo::so_mesma_base(&mut s));
                     m.insert(bc, s);
                 }
-                Ok(m)
+                Ok((m, fora))
             })();
             let _ = tx.send(Msg::Series(id, r));
             ctx.request_repaint();
@@ -364,7 +422,7 @@ impl App {
             for (bc, url) in faltam {
                 let ext = extensao(&url);
                 // o nome leva um resumo da URL: foto nova no site = arquivo novo no cache
-                let nome = format!("{bc}-{:016x}.{ext}", resumo_url(&url));
+                let nome = format!("{bc}-{:016x}.{ext}", nucleo::valores::fnv1a(&url));
                 let arquivo = pasta.join(&nome);
                 let bytes = match std::fs::read(&arquivo) {
                     Ok(b) => b,
@@ -373,10 +431,13 @@ impl App {
                             Ok(b) => {
                                 let _ = std::fs::create_dir_all(&pasta);
                                 apagar_fotos_antigas(&pasta, &bc, &nome);
-                                let _ = std::fs::write(&arquivo, &b);
+                                guardar_foto(&arquivo, &b);
                                 b
                             }
-                            Err(_) => continue,
+                            Err(_) => {
+                                let _ = tx.send(Msg::FotoFalhou(bc));
+                                continue;
+                            }
                         }
                     }
                 };
@@ -389,6 +450,8 @@ impl App {
     }
 
     fn receber(&mut self, ctx: &egui::Context) {
+        // varias mensagens juntas pedem uma leitura so do banco
+        let mut recarregar = false;
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Vitrine(Ok((c, info))) => {
@@ -398,6 +461,10 @@ impl App {
                     self.erro = None;
                     self.chave_series = (Vec::new(), 0);
                     self.chave_lojas = None;
+                    // produto pausado ou removido sai da comparacao
+                    let cartoes = &self.cartoes;
+                    self.comparar
+                        .retain(|b| cartoes.iter().any(|c| &c.barcode == b));
                     self.pedir_fotos(ctx);
                 }
                 Msg::Vitrine(Err(e)) => {
@@ -405,13 +472,17 @@ impl App {
                     self.erro = Some(e);
                 }
                 Msg::Series(id, r) if id == self.pedido_series => match r {
-                    Ok(s) => self.series = s,
-                    Err(e) => self.erro = Some(e),
+                    Ok((s, fora)) => {
+                        self.series = s;
+                        self.fora_da_base = fora;
+                        self.erro = None;
+                    }
+                    Err(e) => self.falha_leitura(e),
                 },
                 Msg::Series(..) => {}
                 Msg::Lojas(id, r) if id == self.pedido_lojas => match r {
                     Ok(l) => self.lojas_prod = l,
-                    Err(e) => self.erro = Some(e),
+                    Err(e) => self.falha_leitura(e),
                 },
                 Msg::Lojas(..) => {}
                 Msg::Agenda(Evento::Checando(b)) => {
@@ -431,8 +502,11 @@ impl App {
                             self.status = format!("erro na checagem: {e}")
                         }
                     }
-                    self.carregar(ctx);
-                    self.carregar_ger(ctx);
+                    recarregar = true;
+                }
+                Msg::Agenda(Evento::Recado(t)) => {
+                    self.status = t;
+                    self.status_dica = None;
                 }
                 Msg::Agenda(Evento::Situacao { proxima, nao_lidos }) => {
                     self.proxima = proxima;
@@ -464,9 +538,33 @@ impl App {
                 Msg::Foto(bc, uri) => {
                     self.fotos.insert(bc, uri);
                 }
-                Msg::Ger(m) => self.receber_ger(ctx, m),
+                Msg::FotoFalhou(bc) => {
+                    self.fotos_pedidas.remove(&bc);
+                }
+                Msg::Disco(d) => self.disco.chegou(d),
+                Msg::Exportado(Ok(par)) => {
+                    crate::registro::gravar("exportar", &par.0.display().to_string());
+                    self.status = "gráfico exportado".into();
+                    self.status_dica = None;
+                    self.exportado = Some(par);
+                }
+                Msg::Exportado(Err(e)) => {
+                    crate::registro::erro(&format!("exportar: {e}"));
+                    self.status = format!("não foi possível exportar: {e}");
+                    self.status_dica = None;
+                }
+                Msg::Ger(m) => recarregar |= self.receber_ger(ctx, m),
             }
         }
+        if recarregar {
+            self.carregar(ctx);
+            self.carregar_ger(ctx);
+        }
+    }
+
+    fn falha_leitura(&mut self, e: String) {
+        self.erro = Some(e);
+        self.tentar_em = Some(std::time::Instant::now() + Duration::from_secs(5));
     }
 
     fn topo(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -609,16 +707,24 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Roda tambem com a janela minimizada: o aviso, a dica da bandeja e o fim de uma
+    /// atualizacao nao esperam alguem abrir a janela.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.receber(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
         campo::limpar_colagens(ctx);
+        self.visivel = sistema::visivel(self.janela)
+            && !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        self.vigiar_disco(ctx);
         if self.esconder_quadros > 0 {
             self.esconder_quadros -= 1;
             sistema::esconder(self.janela);
             if self.esconder_quadros == 0 {
                 // ja escondida: volta para o lugar salvo
-                let g = Geometria::ler(&self.geometria_salva);
-                let (x, y) = g.map_or((80.0, 60.0), |g| (g.x, g.y));
+                let (x, y) = lugar(&self.geometria_salva);
                 ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
             }
             ctx.request_repaint();
@@ -642,7 +748,6 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             sistema::esconder(self.janela);
         }
-        self.receber(ctx);
         self.icone_aviso(ctx);
         self.topo(ui, ctx);
         let p = tema::paleta(ctx);
@@ -732,7 +837,10 @@ pub(super) const FOLGA_BARRA: f32 = 18.0;
 
 fn ler_vitrine(banco: &Path) -> Result<(Vec<Cartao>, Info), String> {
     let b = Banco::abrir(banco)?;
-    let cartoes = b.vitrine(&modelo::desde_dias(DIAS_VITRINE))?;
+    let mut cartoes = b.vitrine(&modelo::desde_dias(DIAS_VITRINE))?;
+    for c in &mut cartoes {
+        modelo::so_mesma_base(&mut c.serie);
+    }
     let info = Info {
         lojas: b.lojas()?.iter().filter(|l| l.ativa).count(),
         tem_local: b.local()?.is_some(),
@@ -748,12 +856,12 @@ fn pasta_fotos(banco: &Path) -> PathBuf {
         .join("fotos")
 }
 
-/// Extensao da foto pela URL (sem consulta); jpg se nao souber.
-/// FNV-1a de 64 bits da URL da foto (estavel entre versoes; sem dependencia).
-pub fn resumo_url(url: &str) -> u64 {
-    url.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
+/// Grava por inteiro ou nada: um arquivo cortado no meio ficaria no cache para sempre.
+fn guardar_foto(arquivo: &Path, dados: &[u8]) {
+    let tmp = arquivo.with_extension("tmp");
+    if std::fs::write(&tmp, dados).is_err() || std::fs::rename(&tmp, arquivo).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 /// Apaga do cache as fotos anteriores do produto (`<bc>.<ext>` ou `<bc>-<resumo>.<ext>`).
@@ -772,6 +880,7 @@ fn apagar_fotos_antigas(pasta: &Path, bc: &str, atual: &str) {
     }
 }
 
+/// Extensao da foto pela URL (sem consulta); jpg se nao souber.
 pub fn extensao(url: &str) -> &'static str {
     let caminho = url
         .split(['?', '#'])
@@ -811,6 +920,7 @@ fn serie_exportar(c: &Cartao, serie: &[PontoSerie], por_un: bool) -> crate::expo
 impl App {
     fn exportar(
         &mut self,
+        ctx: &egui::Context,
         titulo: &str,
         unidade: &str,
         series: &[crate::exportar::Serie],
@@ -818,11 +928,8 @@ impl App {
     ) {
         use crate::exportar as ex;
         let agora = chrono::Local::now();
-        let nome = format!(
-            "{} {}.html",
-            ex::nome_arquivo(titulo),
-            agora.format("%Y-%m-%d %H%M")
-        );
+        let carimbo = agora.format(ex::FORMATO_CARIMBO).to_string();
+        let nome = format!("{} {carimbo}.html", ex::nome_arquivo(titulo));
         let pasta =
             sistema::pasta_downloads().or_else(|| self.banco.parent().map(Path::to_path_buf));
         let Some(arq) = sistema::escolher_arquivo(
@@ -836,21 +943,13 @@ impl App {
             return;
         };
         let quando = agora.format("%Y-%m-%dT%H:%M").to_string();
-        let r = ex::gravar(
-            &arq,
-            &ex::html(titulo, unidade, series, alvo, &quando),
-            &ex::csv(series, unidade),
-        );
-        match r {
-            Ok(par) => {
-                crate::registro::gravar("exportar", &par.0.display().to_string());
-                self.exportado = Some(par);
-            }
-            Err(e) => {
-                crate::registro::erro(&format!("exportar: {e}"));
-                self.status = format!("não foi possível exportar: {e}");
-            }
-        }
+        let html = ex::html(titulo, unidade, series, alvo, &quando);
+        let csv = ex::csv(series, unidade);
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Exportado(ex::gravar(&arq, &carimbo, &html, &csv)));
+            ctx.request_repaint();
+        });
     }
 
     /// Faixa depois de exportar: abrir no navegador, abrir a pasta ou fechar.
@@ -961,7 +1060,6 @@ pub fn maiuscula(t: &str) -> String {
     }
 }
 
-/// Dica do icone da bandeja.
 /// Status antes da primeira checagem desta sessao: hora da mais recente gravada.
 fn ultima_checagem(cartoes: &[Cartao]) -> String {
     cartoes
@@ -972,6 +1070,7 @@ fn ultima_checagem(cartoes: &[Cartao]) -> String {
         .unwrap_or_default()
 }
 
+/// Dica do icone da bandeja.
 pub fn texto_dica(proxima: Option<i64>, nao_lidos: i64) -> String {
     let mut t = String::from("Monitor de Preços");
     if let Some(p) = proxima.and_then(|p| chrono::DateTime::from_timestamp(p, 0)) {
@@ -1029,6 +1128,7 @@ pub fn abrir(
             if bandeja { "na bandeja" } else { "com janela" }
         ),
     );
+    std::thread::spawn(|| crate::atualizacao::limpar_instaladores(&std::env::temp_dir()));
     let geo_txt = geo.unwrap_or_default();
     let mut vp = egui::ViewportBuilder::default()
         .with_inner_size([1280.0, 800.0])
@@ -1092,12 +1192,6 @@ mod testes {
         assert_eq!(Geometria::ler("1,2,3"), None);
         assert_eq!(Geometria::ler("0,0,50,50,0"), None, "pequena demais");
         assert_eq!(Geometria::ler("x,0,800,600,0"), None);
-    }
-
-    #[test]
-    fn resumo_da_url_muda_com_a_url() {
-        assert_eq!(resumo_url(""), 0xcbf2_9ce4_8422_2325);
-        assert_ne!(resumo_url("https://x/a.png"), resumo_url("https://x/b.png"));
     }
 
     #[test]

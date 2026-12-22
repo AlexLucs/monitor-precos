@@ -1,4 +1,5 @@
-//! monitor-precos: linha de comando (checar, importar, resumo).
+//! monitor-precos: abre a janela do app (sem argumentos ou com --bandeja) ou roda um comando
+//! no terminal (--checar, --importar, --resumo).
 
 // Sem janela de terminal no Windows; a linha de comando se liga ao terminal de quem chamou.
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -14,12 +15,15 @@ const AJUDA: &str = "Uso:
   monitor-precos --importar <pasta do script Python> [--banco <arquivo.db>]
   monitor-precos --checar [--banco <arquivo.db>] [--local <CEP>] [--arquivo <respostas.json>] [--json]
   monitor-precos --resumo [--banco <arquivo.db>]
+  monitor-precos --versao
   monitor-precos --checar --config <_config.json> [--estado <_estado.json>] [--local ..] [--arquivo ..] [--json]
 
   --importar  copia lojas, produtos, estado e histórico do mateusmais_to_rss para o banco (uma vez só)
   --checar    consulta os preços, mostra o resultado e grava no banco
   --resumo    dias, checagens, menor e maior preço de cada produto no banco
-  --banco     arquivo do banco (padrão: dados\\monitor-precos.db ao lado do .exe)
+  --versao    mostra a versão
+  --banco     arquivo do banco (padrão: %LOCALAPPDATA%\\Monitor de Preços\\monitor-precos.db;
+              no portátil, a pasta dados ao lado do .exe)
   --local     CEP (ex.: 01001000) ou arquivo local.json; com banco, fica guardado nele (basta uma vez)
   --arquivo   respostas gravadas (--salvar do Python, HAR ou busca) em vez da rede
   --json      saída em JSON
@@ -151,17 +155,37 @@ fn main() -> ExitCode {
             };
             app::sistema::definir_identidade();
             let banco = banco.unwrap_or_else(app::banco::caminho_padrao);
+            app::registro::guardar_falhas(
+                banco
+                    .parent()
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_default(),
+            );
             return match app::tela::abrir(banco, bandeja, unica) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
-                    eprintln!("erro na janela: {e}");
+                    // sem terminal: a mensagem precisa aparecer em algum lugar
+                    let arq = app::registro::falha(&format!("janela: {e}"));
+                    app::sistema::mensagem(
+                        "O Monitor de Preços não abriu",
+                        &match arq {
+                            Some(a) => format!("{e}\n\nDetalhes em {}", a.display()),
+                            None => e.to_string(),
+                        },
+                    );
                     ExitCode::from(1)
                 }
             };
         }
         Comando::Importar(pasta, banco) => importar_pasta(&pasta, &banco).map(|t| (t, false)),
         Comando::Resumo(banco) => resumo(&banco).map(|t| (t, false)),
-        Comando::Checar(op) => checar(&op).map(|r| {
+        Comando::Checar(op) => checar(&op).map(|mut r| {
+            if op.config.is_none() && app::sistema::app_aberto() {
+                r.avisos.push(
+                    "o app está aberto e também checa: feche-o para os dois não gravarem ao mesmo tempo"
+                        .into(),
+                );
+            }
             let falhou = r.etapas.pedidos > 0 && r.etapas.erros >= r.etapas.pedidos;
             let t = if op.json {
                 serde_json::to_string_pretty(&em_json(&r)).unwrap_or_default()

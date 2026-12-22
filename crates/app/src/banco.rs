@@ -19,7 +19,7 @@ use crate::config::{
     Config, Estado, LojaCfg, ProdutoCfg, ler_config, ler_estado, ler_json, resolver_local,
 };
 
-/// dados\monitor-precos.db ao lado do .exe (ou na pasta atual, se o .exe nao for achado).
+/// Nome do arquivo do banco; a pasta vem de `pasta_dados`.
 pub const ARQUIVO_BANCO: &str = "monitor-precos.db";
 pub const NOME_PASTA: &str = "Monitor de Preços";
 
@@ -85,6 +85,9 @@ pub(crate) fn checar_no_banco(op: &Opcoes, inicio: Instant) -> Result<Relatorio,
             arquivo_banco.display()
         ));
     }
+    if !lojas.iter().any(|l| l.ativa) {
+        return Err("nenhuma loja ativa: escolha as lojas na aba Lojas".into());
+    }
     let cfg = Config {
         lojas: lojas
             .iter()
@@ -117,18 +120,25 @@ pub(crate) fn checar_no_banco(op: &Opcoes, inicio: Instant) -> Result<Relatorio,
         longitude: l.longitude,
         codigo_ibge: l.codigo_ibge,
     });
+    let renovar_ext = match &local {
+        Some(l) if op.arquivo.is_none() => {
+            marcar_lojas_ext(&banco, l, &cfg.lojas, chrono::Local::now().timestamp())?
+        }
+        _ => false,
+    };
     let comeco = agora();
     let mut r = calcular(
         Entrada {
             cfg,
             estado,
             local,
+            renovar_ext,
             avisos: vec![format!("banco: {}", arquivo_banco.display())],
         },
         op,
         inicio,
     )?;
-    if op.arquivo.is_none() {
+    if renovar_ext {
         banco.salvar_ext(&r.ext)?;
     }
     let nova = nova_checagem(&r, comeco, agora(), op.agenda);
@@ -139,6 +149,41 @@ pub(crate) fn checar_no_banco(op: &Opcoes, inicio: Instant) -> Result<Relatorio,
         }
     }
     Ok(r)
+}
+
+/// Quando os codigos das lojas (external_code) foram pedidos e para quais lojas e CEP:
+/// "<unix> <resumo>".
+const META_LOJAS_EXT: &str = "lojas_ext_pedido";
+const DIA_S: i64 = 24 * 3600;
+
+/// Os codigos das lojas quase nunca mudam: o pedido a API sai uma vez por dia, ou antes se
+/// as lojas ativas ou a localizacao mudarem. Fica marcado no banco (vale depois de
+/// reiniciar) e antes do pedido: uma falha tambem conta, e ate la valem os codigos guardados.
+fn marcar_lojas_ext(b: &Banco, l: &Local, lojas: &[LojaCfg], agora: i64) -> Result<bool, String> {
+    let mut ids: Vec<&str> = lojas
+        .iter()
+        .filter(|l| l.ativo)
+        .map(|l| l.market_id.as_str())
+        .collect();
+    ids.sort_unstable();
+    let resumo = nucleo::valores::fnv1a(&format!(
+        "{};{};{};{}",
+        l.latitude,
+        l.longitude,
+        l.codigo_ibge,
+        ids.join(",")
+    ));
+    let resumo = format!("{resumo:016x}");
+    let gravado = b.meta(META_LOJAS_EXT)?.unwrap_or_default();
+    if let Some((quando, r)) = gravado.split_once(' ')
+        && r == resumo
+        // relogio atrasado (diferenca negativa) nao conta como vencido por mais de um dia
+        && quando.parse::<i64>().is_ok_and(|q| (agora - q).abs() < DIA_S)
+    {
+        return Ok(false);
+    }
+    b.gravar_meta(META_LOJAS_EXT, &format!("{agora} {resumo}"))?;
+    Ok(true)
 }
 
 fn texto_aviso(a: &TipoAviso) -> AvisoGravar {
@@ -231,6 +276,8 @@ fn resultado(p: &ResultadoProduto) -> ResultadoGravar {
         campanhas,
         avisos,
         estado: Some(p.estado.clone()),
+        // sem preco nao ha base: nao muda a unidade em que o historico aparece
+        base: r.menor.map(|_| r.por_unidade.into()),
     }
 }
 
@@ -502,5 +549,49 @@ mod testes {
     fn resumo_sem_banco_e_erro() {
         let e = resumo(&Some(PathBuf::from("/nao/existe.db"))).unwrap_err();
         assert!(e.contains("não encontrado"), "{e}");
+    }
+
+    #[test]
+    fn codigos_das_lojas_sao_pedidos_uma_vez_por_dia() {
+        let arq = std::env::temp_dir()
+            .join(format!("mp-ext-{}", std::process::id()))
+            .join("m.db");
+        let local = |lat: f64| Local {
+            latitude: lat,
+            longitude: 2.0,
+            codigo_ibge: "1".into(),
+        };
+        let lojas = |ids: &[(&str, bool)]| -> Vec<LojaCfg> {
+            ids.iter()
+                .map(|(m, ativo)| LojaCfg {
+                    market_id: m.to_string(),
+                    nome: m.to_string(),
+                    ativo: *ativo,
+                })
+                .collect()
+        };
+        // o banco e reaberto a cada vez, como ao reiniciar o app
+        let pede = |l: &Local, lj: &[LojaCfg], t: i64| {
+            marcar_lojas_ext(&Banco::abrir(&arq).unwrap(), l, lj, t).unwrap()
+        };
+        let (l, a) = (local(1.0), lojas(&[("a", true), ("b", true)]));
+        assert!(pede(&l, &a, 1000), "primeira vez");
+        assert!(!pede(&l, &a, 1030));
+        assert!(!pede(&l, &a, 1000 + DIA_S - 1));
+        assert!(
+            !pede(&l, &lojas(&[("b", true), ("a", true)]), 2000),
+            "so a ordem"
+        );
+        assert!(pede(&l, &a, 1000 + DIA_S), "um dia depois");
+        assert!(
+            pede(&l, &lojas(&[("a", true), ("b", false)]), 1001 + DIA_S),
+            "loja mudou"
+        );
+        assert!(!pede(&l, &lojas(&[("a", true)]), 1002 + DIA_S));
+        assert!(
+            pede(&local(1.5), &lojas(&[("a", true)]), 1003 + DIA_S),
+            "CEP mudou"
+        );
+        let _ = std::fs::remove_dir_all(arq.parent().unwrap());
     }
 }

@@ -4,14 +4,14 @@ members = ["crates/nucleo", "crates/mateus", "crates/dados", "crates/app"]
 exclude = ["prototipos/fase0"]
 
 [workspace.package]
-version = "0.5.2"
+version = "0.5.3"
 edition = "2024"
 rust-version = "1.95"
 publish = false
 
 [workspace.dependencies]
 # Leitura e escrita de JSON da API e dos arquivos do Python (MIT/Apache-2.0).
-serde_json = "=1.0.145"
+serde_json = "=1.0.157"
 
 [profile.release]
 lto = true

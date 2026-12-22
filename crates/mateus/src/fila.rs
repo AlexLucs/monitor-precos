@@ -99,15 +99,18 @@ impl Limitador {
     }
 }
 
-/// Executa `f` em cada tarefa respeitando o ritmo. Resultado na ordem de entrada.
+/// Executa `f` em cada tarefa respeitando o ritmo. Um resultado por tarefa, na ordem de
+/// entrada (None = a tarefa nao terminou). O `limitador` e de quem chama: etapas seguidas
+/// da mesma consulta dividem o mesmo teto por minuto.
 /// Esperas que passariam do `prazo` sao cortadas (a tarefa roda e falha pelo prazo).
 pub fn despachar<T: Send, R: Send>(
     tarefas: Vec<T>,
     ritmo: &Ritmo,
+    limitador: &Mutex<Limitador>,
     sorteio: &mut Sorteio,
     prazo: Instant,
     f: impl Fn(T) -> R + Sync,
-) -> Vec<R> {
+) -> Vec<Option<R>> {
     let n = tarefas.len();
     let mut fila: Vec<(usize, Duration, T)> = tarefas
         .into_iter()
@@ -117,7 +120,6 @@ pub fn despachar<T: Send, R: Send>(
     sorteio.embaralhar(&mut fila);
     fila.reverse(); // pop() tira do fim: mantem a ordem embaralhada
     let fila = Mutex::new(fila);
-    let limitador = Mutex::new(Limitador::novo(ritmo.max_por_minuto));
     let resultados: Mutex<Vec<Option<R>>> = Mutex::new((0..n).map(|_| None).collect());
     let trabalhadores = ritmo.max_simultaneos.max(1).min(n);
     std::thread::scope(|s| {
@@ -146,12 +148,8 @@ pub fn despachar<T: Send, R: Send>(
             });
         }
     });
-    resultados
-        .into_inner()
-        .unwrap_or_default()
-        .into_iter()
-        .flatten()
-        .collect()
+    // trava envenenada (panico numa tarefa): vale o que ja foi guardado
+    resultados.into_inner().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
@@ -209,6 +207,7 @@ mod testes {
         let r = despachar(
             (0..30).collect(),
             &ritmo,
+            &Mutex::new(Limitador::novo(ritmo.max_por_minuto)),
             &mut Sorteio(3),
             Instant::now() + Duration::from_secs(30),
             |i: u32| {
@@ -220,17 +219,42 @@ mod testes {
                 i * 2
             },
         );
-        assert_eq!(r, (0..30).map(|i| i * 2).collect::<Vec<_>>());
+        assert_eq!(r, (0..30).map(|i| Some(i * 2)).collect::<Vec<_>>());
         let m = maximo.load(Ordering::SeqCst);
         assert!((2..=4).contains(&m), "maximo simultaneo {m}");
         assert_ne!(*ordem.lock().unwrap(), (0..30).collect::<Vec<_>>());
     }
 
     #[test]
+    fn etapas_seguidas_dividem_o_teto_por_minuto() {
+        let ritmo = Ritmo {
+            max_simultaneos: 2,
+            jitter_max: Duration::ZERO,
+            max_por_minuto: 3,
+        };
+        let limitador = Mutex::new(Limitador::novo(3));
+        let inicio = Instant::now();
+        let prazo = inicio + Duration::from_millis(300);
+        for _ in 0..2 {
+            despachar(
+                vec![1, 2, 3],
+                &ritmo,
+                &limitador,
+                &mut Sorteio(1),
+                prazo,
+                |x| x,
+            );
+        }
+        // a segunda etapa ja comeca com o teto gasto e espera ate o prazo
+        assert!(inicio.elapsed() >= Duration::from_millis(290));
+    }
+
+    #[test]
     fn fila_vazia() {
-        let r: Vec<u8> = despachar(
+        let r: Vec<Option<u8>> = despachar(
             Vec::<u8>::new(),
             &Ritmo::default(),
+            &Mutex::new(Limitador::novo(1)),
             &mut Sorteio(1),
             Instant::now(),
             |x| x,

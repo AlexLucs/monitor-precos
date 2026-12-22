@@ -6,6 +6,7 @@
 //! Todos os POSTs passam pela fila (limite, jitter, teto por minuto).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use nucleo::hit::Hit;
@@ -16,7 +17,7 @@ use crate::constantes::{
     CAMINHO_BUSCA, CAMINHO_LOTE, FACETS, HITS_CODIGO, INDICE_BUSCA, INDICE_LOTE, MAX_CODIGOS_GRUPO,
     SERVICO,
 };
-use crate::fila::{Ritmo, Sorteio, despachar};
+use crate::fila::{Limitador, Ritmo, Sorteio, despachar};
 use crate::http::{Cliente, Metodo};
 use crate::resposta::hits_ou_none;
 
@@ -100,6 +101,8 @@ pub fn por_codigo(
 ) -> (Vec<ResultadoLoja>, Etapas) {
     let mut saida: Vec<Option<ResultadoLoja>> = vec![None; pedidos.len()];
     let mut et = Etapas::default();
+    // um teto por minuto para a consulta inteira, com as repeticoes
+    let limitador = Mutex::new(Limitador::novo(ritmo.max_por_minuto));
     // posicao de cada codigo na ordem em que aparece (define o bloco de 20)
     let mut posicao: HashMap<&str, usize> = HashMap::new();
     for p in pedidos {
@@ -148,8 +151,14 @@ pub fn por_codigo(
                     .collect()
             })
             .collect();
-        let respostas = despachar(tarefas.clone(), ritmo, sorteio, prazo, |gi: Vec<usize>| {
-            let requests: Vec<Value> = gi
+        let respostas = despachar(
+            tarefas.clone(),
+            ritmo,
+            &limitador,
+            sorteio,
+            prazo,
+            |gi: Vec<usize>| {
+                let requests: Vec<Value> = gi
                 .iter()
                 .enumerate()
                 .map(|(k, &i)| {
@@ -159,12 +168,17 @@ pub fn por_codigo(
                            "params": params_busca("", &g.loja, &filtros, HITS_CODIGO * g.indices.len())})
                 })
                 .collect();
-            let corpo = json!({"requests": requests, "market_priority": {"market_ids": lojas}, "service": SERVICO});
-            cliente.requisitar(Metodo::Post, CAMINHO_LOTE, Some(&corpo), prazo)
-        });
+                let corpo = json!({"requests": requests, "market_priority": {"market_ids": lojas}, "service": SERVICO});
+                cliente.requisitar(Metodo::Post, CAMINHO_LOTE, Some(&corpo), prazo)
+            },
+        );
         let mut resolvidos: HashSet<usize> = HashSet::new();
         for (gi, r) in tarefas.iter().zip(respostas) {
             et.pedidos += 1;
+            let Some(r) = r else {
+                et.erros += 1;
+                continue;
+            };
             if !r.ok {
                 et.erros += 1;
             }
@@ -213,20 +227,27 @@ pub fn por_codigo(
     if !uma_a_uma.is_empty() && Instant::now() < prazo {
         et.modos.push("individual");
         et.repetidas += uma_a_uma.len();
-        let respostas = despachar(uma_a_uma.clone(), ritmo, sorteio, prazo, |x: usize| {
-            let p = &pedidos[x];
-            let filtros = vec![format!("barcode:{}", p.barcode)];
-            let corpo = json!({"facets": FACETS, "params": params_busca("", &p.market_id, &filtros, HITS_CODIGO),
+        let respostas = despachar(
+            uma_a_uma.clone(),
+            ritmo,
+            &limitador,
+            sorteio,
+            prazo,
+            |x: usize| {
+                let p = &pedidos[x];
+                let filtros = vec![format!("barcode:{}", p.barcode)];
+                let corpo = json!({"facets": FACETS, "params": params_busca("", &p.market_id, &filtros, HITS_CODIGO),
                                "index": INDICE_BUSCA, "service": SERVICO,
                                "market_priority": {"market_ids": [p.market_id]}});
-            cliente.requisitar(Metodo::Post, CAMINHO_BUSCA, Some(&corpo), prazo)
-        });
+                cliente.requisitar(Metodo::Post, CAMINHO_BUSCA, Some(&corpo), prazo)
+            },
+        );
         for (&x, r) in uma_a_uma.iter().zip(respostas) {
             et.pedidos += 1;
-            if !r.ok {
+            let Some(r) = r.filter(|r| r.ok) else {
                 et.erros += 1;
                 continue;
-            }
+            };
             if let Some(hits) = r.json.as_ref().and_then(hits_ou_none) {
                 saida[x] = Some(ResultadoLoja::Hits(hits_do_codigo(
                     &hits,
@@ -246,7 +267,7 @@ pub fn por_codigo(
 mod testes {
     use super::*;
     use crate::servidor_teste::{Resposta as R, servidor_local};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::time::Duration;
 
     fn lojas() -> Vec<String> {

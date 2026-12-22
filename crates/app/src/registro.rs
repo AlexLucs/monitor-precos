@@ -48,6 +48,46 @@ pub fn escrever(pasta: &Path, linha: &str, limite: u64) -> std::io::Result<()> {
         .write_all(linha.as_bytes())
 }
 
+/// Falhas graves (panico, janela que nao abre): gravadas mesmo com o log desligado.
+pub const ARQUIVO_FALHA: &str = "falha.txt";
+const LIMITE_FALHA: u64 = 256 * 1024;
+static PASTA_FALHA: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Todo panico, de qualquer thread, passa a ser gravado em `falha.txt` nesta pasta.
+pub fn guardar_falhas(pasta: PathBuf) {
+    if let Ok(mut p) = PASTA_FALHA.lock() {
+        *p = Some(pasta);
+    }
+    let anterior = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |i| {
+        falha(&format!("panico: {i}"));
+        anterior(i);
+    }));
+}
+
+/// Grava uma linha em `falha.txt`; devolve o arquivo, se deu para gravar.
+pub fn falha(texto: &str) -> Option<PathBuf> {
+    let pasta = PASTA_FALHA.lock().ok()?.clone()?;
+    std::fs::create_dir_all(&pasta).ok()?;
+    let arq = pasta.join(ARQUIVO_FALHA);
+    // passou do limite: recomeca (so as falhas recentes interessam)
+    if std::fs::metadata(&arq).is_ok_and(|m| m.len() > LIMITE_FALHA) {
+        std::fs::remove_file(&arq).ok()?;
+    }
+    let linha = format!(
+        "{} [{}] {texto}\n",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+        env!("CARGO_PKG_VERSION")
+    );
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&arq)
+        .and_then(|mut a| a.write_all(linha.as_bytes()))
+        .ok()?;
+    Some(arq)
+}
+
 pub fn checagem(t: &str) {
     gravar("checagem", t);
 }
@@ -80,6 +120,20 @@ mod testes {
         }
         let n = std::fs::read_dir(&d).unwrap().count();
         assert_eq!(n, 2, "nunca mais de dois arquivos");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn panico_de_thread_vai_para_o_falha_txt() {
+        let d = std::env::temp_dir().join(format!("mp-falha-{}", std::process::id()));
+        guardar_falhas(d.clone());
+        assert!(
+            std::thread::spawn(|| panic!("quebrou aqui"))
+                .join()
+                .is_err()
+        );
+        let t = std::fs::read_to_string(d.join(ARQUIVO_FALHA)).unwrap();
+        assert!(t.contains("quebrou aqui"), "{t}");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

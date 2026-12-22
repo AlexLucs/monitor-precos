@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use nucleo::valores::escapar;
 use serde_json::Value;
 
 use crate::constantes::{CAMINHO_LOJAS, CAMINHO_POR_ESTADO, PRAZO_LOJAS};
@@ -72,23 +73,11 @@ pub fn juntar_lojas(respostas: &[Value]) -> Vec<LojaApi> {
     vistas
 }
 
+/// Parametros de URL no formato de formulario (espaco = "+", como o urlencode do Python).
 fn formulario(pares: &[(&str, String)]) -> String {
-    let esc = |s: &str| {
-        let mut o = String::new();
-        for b in s.bytes() {
-            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-                o.push(b as char);
-            } else if b == b' ' {
-                o.push('+');
-            } else {
-                o.push_str(&format!("%{b:02X}"));
-            }
-        }
-        o
-    };
     pares
         .iter()
-        .map(|(k, v)| format!("{k}={}", esc(v)))
+        .map(|(k, v)| format!("{k}={}", escapar(v).replace("%20", "+")))
         .collect::<Vec<_>>()
         .join("&")
 }

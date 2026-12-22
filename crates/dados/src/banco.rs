@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
-use nucleo::decisao::EstadoProduto;
+use nucleo::decisao::{Base, EstadoProduto};
 use nucleo::valores::{Medida, Unidade};
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -138,6 +138,8 @@ pub struct ResultadoGravar {
     pub avisos: Vec<AvisoGravar>,
     /// Estado novo do produto; None = nao muda.
     pub estado: Option<EstadoProduto>,
+    /// Em que base `menor` foi comparado; None = nao se sabe (importado).
+    pub base: Option<Base>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -180,6 +182,8 @@ pub struct PontoSerie {
     pub menor: Option<i64>,
     pub de: Option<i64>,
     pub marcas: i64,
+    /// Base de `menor`; None = checagem de antes da 0.5.3 ou importada.
+    pub base: Option<Base>,
 }
 
 /// Preco de uma loja numa checagem (so lojas com o produto a venda).
@@ -189,6 +193,8 @@ pub struct PrecoLoja {
     pub nome: String,
     /// Preco da embalagem, centavos.
     pub por: i64,
+    /// Preco na base de comparacao da checagem (o mesmo de `por`, ou por kg/L).
+    pub por_cmp: i64,
     pub de: Option<i64>,
     pub estoque: Option<f64>,
     /// Preco da mesma loja na checagem anterior, se tinha o produto.
@@ -199,6 +205,8 @@ pub struct PrecoLoja {
 pub struct PrecosLojas {
     pub checagem: i64,
     pub quando: String,
+    /// `por_cmp` e preco por kg/L (granel ou medidas diferentes entre as lojas).
+    pub por_unidade: bool,
     pub linhas: Vec<PrecoLoja>,
 }
 
@@ -220,8 +228,6 @@ pub struct Cartao {
     /// Nomes das lojas com o menor preco.
     pub lojas: Vec<String>,
     pub campanhas: Vec<String>,
-    /// Ultimo menor avisado (estado).
-    pub avisado: Option<i64>,
     pub serie: Vec<PontoSerie>,
 }
 
@@ -262,14 +268,6 @@ pub struct Banco {
     caminho: Option<std::path::PathBuf>,
 }
 
-fn unidade_texto(u: Unidade) -> &'static str {
-    match u {
-        Unidade::L => "L",
-        Unidade::Kg => "kg",
-        Unidade::Un => "un",
-    }
-}
-
 fn unidade_de(s: &str) -> Option<Unidade> {
     match s {
         "L" => Some(Unidade::L),
@@ -279,8 +277,36 @@ fn unidade_de(s: &str) -> Option<Unidade> {
     }
 }
 
+fn base_texto(b: Base) -> &'static str {
+    match b {
+        Base::Embalagem => "embalagem",
+        Base::Por(u) => u.sigla(),
+    }
+}
+
+fn base_de(s: Option<String>) -> Option<Base> {
+    match s?.as_str() {
+        "embalagem" => Some(Base::Embalagem),
+        u => unidade_de(u).map(Base::Por),
+    }
+}
+
 /// Copias de seguranca guardadas por motivo (as mais antigas saem).
 const COPIAS_MANTIDAS: usize = 3;
+/// Motivo da copia feita antes de apagar o historico de um produto. Estas ficam ao menos
+/// COPIAS_DIAS dias, mesmo que passem de COPIAS_MANTIDAS: cada uma guarda outro produto.
+const MOTIVO_APAGAR: &str = "antes-de-apagar";
+const COPIAS_DIAS: u128 = 30;
+
+/// Quais copias saem, dados os horarios (ms desde 1970) da mais nova para a mais antiga.
+fn copias_a_apagar(motivo: &str, novas_primeiro: &[u128], agora: u128) -> usize {
+    let limite = agora.saturating_sub(COPIAS_DIAS * 24 * 3600 * 1000);
+    novas_primeiro
+        .iter()
+        .skip(COPIAS_MANTIDAS)
+        .filter(|q| motivo != MOTIVO_APAGAR || **q < limite)
+        .count()
+}
 
 /// Versao do esquema lida sem transacao (0 = banco novo, sem a tabela meta).
 fn versao_em(con: &Connection) -> Res<usize> {
@@ -406,14 +432,16 @@ impl Banco {
                     .collect()
             })
             .unwrap_or_default();
-        antigas.sort_by_key(|p| {
+        let horario = |p: &std::path::PathBuf| {
             p.file_stem()
                 .and_then(|n| n.to_str())
                 .and_then(|n| n.rsplit('-').next())
                 .and_then(|n| n.parse::<u128>().ok())
                 .unwrap_or(0)
-        });
-        let sobra = antigas.len().saturating_sub(COPIAS_MANTIDAS);
+        };
+        antigas.sort_by_key(horario);
+        let horarios: Vec<u128> = antigas.iter().rev().map(horario).collect();
+        let sobra = copias_a_apagar(&motivo, &horarios, quando);
         for p in antigas.into_iter().take(sobra) {
             let _ = std::fs::remove_file(p);
         }
@@ -549,7 +577,8 @@ impl Banco {
         let mut s = self
             .con
             .prepare(
-                "SELECT barcode, tem_menor, menor, precos, camps, lojas, sumido, aviso_sumido, espera
+                "SELECT barcode, tem_menor, menor, precos, camps, lojas, sumido, aviso_sumido, espera,
+                        base
                  FROM estado_produto",
             )
             .map_err(erro)?;
@@ -565,13 +594,14 @@ impl Banco {
                     r.get::<_, u32>(6)?,
                     r.get::<_, bool>(7)?,
                     r.get::<_, u32>(8)?,
+                    r.get::<_, Option<String>>(9)?,
                 ))
             })
             .map_err(erro)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(erro)?;
         let mut saida = HashMap::new();
-        for (bc, tem, menor, precos, camps, lojas, sumido, aviso_sumido, espera) in linhas {
+        for (bc, tem, menor, precos, camps, lojas, sumido, aviso_sumido, espera, base) in linhas {
             let precos: HashMap<String, i64> = serde_json::from_str(&precos)
                 .map_err(|e| format!("estado de {bc} ilegível: {e}"))?;
             let camps: Vec<String> = serde_json::from_str(&camps)
@@ -593,6 +623,7 @@ impl Banco {
                     sumido,
                     aviso_sumido,
                     espera,
+                    base: base_de(base),
                 },
             );
         }
@@ -600,9 +631,25 @@ impl Banco {
     }
 
     /// Checagem, resultados, precos, campanhas, avisos e estado: tudo ou nada.
+    /// Produto apagado enquanto era checado fica de fora (nao deixa sobras no banco).
     pub fn gravar_checagem(&mut self, c: &NovaChecagem) -> Res<i64> {
         let t = self.escrita()?;
-        let id = gravar_checagem_em(&t, c)?;
+        let mut c = c.clone();
+        let mut ficam = Vec::new();
+        for r in c.resultados {
+            let existe: bool = t
+                .query_row(
+                    "SELECT count(*) > 0 FROM produtos WHERE barcode = ?1",
+                    [&r.barcode],
+                    |l| l.get(0),
+                )
+                .map_err(erro)?;
+            if existe {
+                ficam.push(r);
+            }
+        }
+        c.resultados = ficam;
+        let id = gravar_checagem_em(&t, &c)?;
         t.commit().map_err(erro)?;
         Ok(id)
     }
@@ -708,24 +755,43 @@ impl Banco {
             .map_err(erro)
     }
 
+    /// Menor id entre as checagens do periodo; i64::MAX = nenhuma.
+    fn primeira_desde(&self, desde: &str) -> Res<i64> {
+        self.con
+            .query_row(
+                "SELECT coalesce(min(id), 9223372036854775807) FROM checagens WHERE inicio >= ?1",
+                [desde],
+                |r| r.get(0),
+            )
+            .map_err(erro)
+    }
+
     /// Pontos do produto a partir de `desde` (texto comparavel com o inicio da checagem).
     pub fn serie(&self, barcode: &str, desde: &str) -> Res<Vec<PontoSerie>> {
+        self.serie_de(barcode, desde, self.primeira_desde(desde)?)
+    }
+
+    /// `primeira` (de `primeira_desde`) corta o historico pelo indice; `desde` ainda vale,
+    /// porque checagens importadas tem ids fora de ordem.
+    fn serie_de(&self, barcode: &str, desde: &str, primeira: i64) -> Res<Vec<PontoSerie>> {
         let mut s = self
             .con
             .prepare(
-                "SELECT c.id, c.inicio, r.menor, r.de, r.marcas FROM resultados r
+                "SELECT c.id, c.inicio, r.menor, r.de, r.marcas, r.base FROM resultados r
                  JOIN checagens c ON c.id = r.checagem
-                 WHERE r.barcode = ?1 AND c.inicio >= ?2 AND r.motivo != 'sem_dados'
+                 WHERE r.barcode = ?1 AND r.checagem >= ?3 AND c.inicio >= ?2
+                   AND r.motivo != 'sem_dados'
                  ORDER BY c.inicio, c.id",
             )
             .map_err(erro)?;
-        s.query_map(params![barcode, desde], |r| {
+        s.query_map(params![barcode, desde, primeira], |r| {
             Ok(PontoSerie {
                 checagem: r.get(0)?,
                 quando: r.get(1)?,
                 menor: r.get(2)?,
                 de: r.get(3)?,
                 marcas: r.get(4)?,
+                base: base_de(r.get(5)?),
             })
         })
         .map_err(erro)?
@@ -735,21 +801,22 @@ impl Banco {
 
     /// Precos por loja de um produto numa checagem (None = a ultima com resultado).
     /// So entram lojas com o produto a venda (situacao ok e preco); do menor para o
-    /// maior. `anterior` e o preco da mesma loja na checagem anterior do produto.
+    /// maior na base de comparacao (granel: por kg, nao pela porcao). `anterior` e o preco da mesma loja na checagem anterior do produto.
     pub fn precos_lojas(&self, barcode: &str, checagem: Option<i64>) -> Res<Option<PrecosLojas>> {
-        let alvo: Option<(i64, String)> = self
+        let alvo: Option<(i64, String, Option<String>)> = self
             .con
             .query_row(
-                "SELECT c.id, c.inicio FROM resultados r JOIN checagens c ON c.id = r.checagem
+                "SELECT c.id, c.inicio, r.base FROM resultados r
+                 JOIN checagens c ON c.id = r.checagem
                  WHERE r.barcode = ?1 AND r.motivo != 'sem_dados'
                    AND (?2 IS NULL OR c.id = ?2)
                  ORDER BY c.inicio DESC, c.id DESC LIMIT 1",
                 params![barcode, checagem],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .map_err(erro)?;
-        let Some((id, quando)) = alvo else {
+        let Some((id, quando, base)) = alvo else {
             return Ok(None);
         };
         let anterior: Option<i64> = self
@@ -769,11 +836,12 @@ impl Banco {
             .prepare(
                 "SELECT p.market_id, COALESCE(l.nome, p.market_id), p.por, p.de, p.estoque,
                         (SELECT a.por FROM precos a WHERE a.checagem = ?3 AND a.barcode = p.barcode
-                           AND a.market_id = p.market_id AND a.situacao = 'ok')
+                           AND a.market_id = p.market_id AND a.situacao = 'ok'),
+                        COALESCE(p.por_cmp, p.por)
                  FROM precos p LEFT JOIN lojas l ON l.market_id = p.market_id
                  WHERE p.checagem = ?1 AND p.barcode = ?2 AND p.situacao = 'ok'
                    AND p.por IS NOT NULL
-                 ORDER BY p.por, COALESCE(l.nome, p.market_id)",
+                 ORDER BY COALESCE(p.por_cmp, p.por), COALESCE(l.nome, p.market_id)",
             )
             .map_err(erro)?;
         let linhas = s
@@ -785,14 +853,21 @@ impl Banco {
                     de: r.get(3)?,
                     estoque: r.get(4)?,
                     anterior: r.get(5)?,
+                    por_cmp: r.get(6)?,
                 })
             })
             .map_err(erro)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(erro)?;
+        // antes da 0.5.3 a base nao era gravada: por unidade se algum preco difere
+        let por_unidade = match base_de(base) {
+            Some(b) => b != Base::Embalagem,
+            None => linhas.iter().any(|l: &PrecoLoja| l.por != l.por_cmp),
+        };
         Ok(Some(PrecosLojas {
             checagem: id,
             quando,
+            por_unidade,
             linhas,
         }))
     }
@@ -804,7 +879,6 @@ impl Banco {
             .into_iter()
             .map(|l| (l.market_id, l.nome))
             .collect();
-        let estados = self.estados()?;
         let mut fotos = self
             .con
             .prepare("SELECT barcode, foto FROM produtos")
@@ -814,27 +888,32 @@ impl Banco {
             .map_err(erro)?
             .collect::<Result<_, _>>()
             .map_err(erro)?;
+        let primeira = self.primeira_desde(desde)?;
         let mut saida = Vec::new();
         for p in self.produtos()?.into_iter().filter(|p| p.ativo) {
-            let ultimo: Option<(i64, String, Option<i64>, Option<i64>)> = self
+            type Ultimo = (i64, String, Option<i64>, Option<i64>, Option<String>);
+            let ultimo: Option<Ultimo> = self
                 .con
                 .query_row(
-                    "SELECT c.id, c.inicio, r.menor, r.de FROM resultados r
-                     JOIN checagens c ON c.id = r.checagem
-                     WHERE r.barcode = ?1 AND r.motivo != 'sem_dados'
-                     ORDER BY c.inicio DESC, c.id DESC LIMIT 1",
+                    "SELECT c.id, c.inicio, r.menor, r.de, r.base FROM produtos p
+                     JOIN checagens c ON c.id = p.ultima_checagem
+                     JOIN resultados r ON r.checagem = c.id AND r.barcode = p.barcode
+                     WHERE p.barcode = ?1",
                     [&p.barcode],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()
                 .map_err(erro)?;
             let (quando, menor, de, mut lojas, mut granel, mut campanhas) =
                 (None, None, None, Vec::new(), false, Vec::new());
             let (quando, menor, de) = match ultimo {
-                Some((id, q, m, d)) => {
+                Some((id, q, m, d, base)) => {
+                    let base = base_de(base);
+                    granel = matches!(base, Some(Base::Por(_)));
                     for pr in self.precos_da_checagem(id, &p.barcode)? {
                         if m.is_some() && pr.situacao == Some(Situacao::Ok) && pr.por_cmp == m {
-                            if pr.por.is_some() && pr.por != pr.por_cmp {
+                            // antes da 0.5.3 a base nao era gravada
+                            if base.is_none() && pr.por.is_some() && pr.por != pr.por_cmp {
                                 granel = true;
                             }
                             lojas.push(nomes.get(&pr.market_id).cloned().unwrap_or(pr.market_id));
@@ -857,10 +936,9 @@ impl Banco {
                 }
                 None => (quando, menor, de),
             };
-            let serie = self.serie(&p.barcode, desde)?;
+            let serie = self.serie_de(&p.barcode, desde, primeira)?;
             saida.push(Cartao {
                 foto: fotos.get(&p.barcode).cloned().flatten(),
-                avisado: estados.get(&p.barcode).and_then(|e| e.menor.flatten()),
                 barcode: p.barcode,
                 nome: p.nome,
                 medida: p.medida,
@@ -947,7 +1025,7 @@ impl Banco {
                 p.barcode,
                 p.nome,
                 p.medida.map(|m| m.valor),
-                p.medida.map(|m| unidade_texto(m.unidade)),
+                p.medida.map(|m| m.unidade.sigla()),
                 p.alvo,
                 p.ativo,
                 ordem,
@@ -970,7 +1048,7 @@ impl Banco {
                     p.barcode,
                     p.nome,
                     p.medida.map(|m| m.valor),
-                    p.medida.map(|m| unidade_texto(m.unidade)),
+                    p.medida.map(|m| m.unidade.sigla()),
                     p.alvo,
                     p.ativo,
                     intervalo_min
@@ -1013,12 +1091,14 @@ impl Banco {
     /// avisos e estado dele; sem, o historico fica (e volta se o produto for adicionado de novo).
     pub fn remover_produto(&mut self, barcode: &str, apagar_historico: bool) -> Res<()> {
         if apagar_historico {
-            self.copia_de_seguranca("antes-de-apagar")?;
+            self.copia_de_seguranca(MOTIVO_APAGAR)?;
         }
         let t = self.escrita()?;
         if apagar_historico {
             for sql in [
-                "DELETE FROM precos WHERE barcode = ?1",
+                // pela chave (checagem, barcode): precos nao tem indice so do barcode
+                "DELETE FROM precos WHERE barcode = ?1 AND checagem IN
+                    (SELECT checagem FROM resultados WHERE barcode = ?1)",
                 "DELETE FROM campanhas_checagem WHERE barcode = ?1",
                 "DELETE FROM avisos WHERE barcode = ?1",
                 "DELETE FROM resultados WHERE barcode = ?1",
@@ -1144,14 +1224,13 @@ impl Banco {
         .map_err(erro)
     }
 
-    /// Fim da ultima checagem de cada produto (RFC 3339).
+    /// Fim da ultima checagem com resultado de cada produto (RFC 3339).
     pub fn ultimas_checagens(&self) -> Res<HashMap<String, String>> {
         let mut s = self
             .con
             .prepare(
-                "SELECT r.barcode, max(c.fim) FROM resultados r
-                 JOIN checagens c ON c.id = r.checagem
-                 WHERE r.motivo != 'sem_dados' GROUP BY r.barcode",
+                "SELECT p.barcode, c.fim FROM produtos p
+                 JOIN checagens c ON c.id = p.ultima_checagem",
             )
             .map_err(erro)?;
         s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -1277,7 +1356,7 @@ pub(crate) fn salvar_produtos_em(t: &Connection, produtos: &[ProdutoDb]) -> Res<
                 p.barcode,
                 p.nome,
                 p.medida.map(|m| m.valor),
-                p.medida.map(|m| unidade_texto(m.unidade)),
+                p.medida.map(|m| m.unidade.sigla()),
                 p.alvo,
                 p.ativo,
                 i as i64
@@ -1297,8 +1376,8 @@ pub(crate) fn salvar_estado_em(t: &Connection, bc: &str, e: &EstadoProduto) -> R
     };
     t.execute(
         "INSERT OR REPLACE INTO estado_produto
-         (barcode, tem_menor, menor, precos, camps, lojas, sumido, aviso_sumido, espera)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+         (barcode, tem_menor, menor, precos, camps, lojas, sumido, aviso_sumido, espera, base)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             bc,
             e.menor.is_some(),
@@ -1308,7 +1387,8 @@ pub(crate) fn salvar_estado_em(t: &Connection, bc: &str, e: &EstadoProduto) -> R
             lojas,
             e.sumido,
             e.aviso_sumido,
-            e.espera
+            e.espera,
+            e.base.map(base_texto)
         ],
     )
     .map(|_| ())
@@ -1333,8 +1413,8 @@ pub(crate) fn gravar_checagem_em(t: &Connection, c: &NovaChecagem) -> Res<i64> {
     let id = t.last_insert_rowid();
     for r in &c.resultados {
         t.execute(
-            "INSERT INTO resultados (checagem, barcode, menor, de, por_unidade, motivo, marcas)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO resultados (checagem, barcode, menor, de, por_unidade, motivo, marcas, base)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 id,
                 r.barcode,
@@ -1342,10 +1422,21 @@ pub(crate) fn gravar_checagem_em(t: &Connection, c: &NovaChecagem) -> Res<i64> {
                 r.de,
                 r.por_unidade,
                 r.motivo,
-                r.marcas
+                r.marcas,
+                r.base.map(base_texto)
             ],
         )
         .map_err(erro)?;
+        if r.motivo != "sem_dados" {
+            // so avanca: a importacao grava checagens antigas com ids novos
+            t.execute(
+                "UPDATE produtos SET ultima_checagem = ?1 WHERE barcode = ?2 AND
+                    (ultima_checagem IS NULL OR ?3 >=
+                        (SELECT inicio FROM checagens WHERE id = ultima_checagem))",
+                params![id, r.barcode, c.inicio],
+            )
+            .map_err(erro)?;
+        }
         for p in &r.precos {
             let sit = p
                 .situacao
@@ -1423,6 +1514,18 @@ mod testes {
             }),
             alvo: Some(1049),
             ativo: true,
+        }
+    }
+
+    /// Cadastra o minimo: gravar_checagem ignora produto que nao existe.
+    fn com_produtos(b: &mut Banco, codigos: &[&str]) {
+        for c in codigos {
+            b.con
+                .execute(
+                    "INSERT OR IGNORE INTO produtos (barcode, nome) VALUES (?1, ?1)",
+                    [c],
+                )
+                .expect("produto");
         }
     }
 
@@ -1504,6 +1607,7 @@ mod testes {
     #[test]
     fn checagem_grava_situacoes_distintas_avisos_e_estado() {
         let mut b = Banco::em_memoria().expect("banco");
+        com_produtos(&mut b, &["789"]);
         let sit = |m: &str, s| PrecoGravar {
             market_id: m.into(),
             situacao: Some(s),
@@ -1565,6 +1669,7 @@ mod testes {
     #[test]
     fn estado_sumido_avisado_e_diferente_de_sem_estado() {
         let mut b = Banco::em_memoria().expect("banco");
+        com_produtos(&mut b, &["1"]);
         let sumido = EstadoProduto {
             menor: Some(None),
             aviso_sumido: true,
@@ -1584,6 +1689,7 @@ mod testes {
     #[test]
     fn falha_no_meio_nao_grava_nada() {
         let mut b = Banco::em_memoria().expect("banco");
+        com_produtos(&mut b, &["1", "2"]);
         let ruim = PrecoGravar {
             market_id: "a".into(),
             situacao: None,
@@ -1661,7 +1767,7 @@ mod testes {
         // reabrir sem migracao pendente nao copia de novo
         drop(Banco::abrir(&arq).expect("reabre"));
         assert_eq!(copias().len(), 1);
-        // apagar historico copia; guarda so as 3 mais novas por motivo
+        // apagar historico copia, e as de menos de 30 dias ficam todas
         let mut b = b;
         for _ in 0..5 {
             b.remover_produto("x", true).expect("remove");
@@ -1671,10 +1777,10 @@ mod testes {
             .iter()
             .filter(|n| n.contains("antes-de-apagar"))
             .count();
-        assert_eq!(apagar, COPIAS_MANTIDAS);
+        assert_eq!(apagar, 5);
         // remover sem apagar historico nao copia
         b.remover_produto("y", false).expect("remove");
-        assert_eq!(copias().len(), 1 + COPIAS_MANTIDAS);
+        assert_eq!(copias().len(), 1 + 5);
         drop(b);
         let _ = std::fs::remove_dir_all(&pasta);
     }
@@ -1738,10 +1844,7 @@ mod testes {
         let v = b.vitrine("2026-12-16").expect("vitrine");
         assert_eq!(v.len(), 2);
         let c = &v[0];
-        assert_eq!(
-            (c.menor, c.de, c.avisado),
-            (Some(10989), Some(20000), Some(11000))
-        );
+        assert_eq!((c.menor, c.de), (Some(10989), Some(20000)));
         assert!(c.granel);
         assert_eq!(c.lojas, ["Loja A"]);
         assert_eq!(c.campanhas, ["Leve 2"]);
@@ -1905,6 +2008,7 @@ mod testes {
     #[test]
     fn precos_lojas_so_com_produto_ordenados_e_com_anterior() {
         let mut b = Banco::em_memoria().expect("banco");
+        com_produtos(&mut b, &["789"]);
         let preco = |m: &str, s, por: Option<i64>| PrecoGravar {
             market_id: m.into(),
             situacao: Some(s),
@@ -1946,5 +2050,130 @@ mod testes {
         assert_eq!(p.linhas.len(), 2);
         assert!(p.linhas.iter().all(|l| l.anterior.is_none()));
         assert_eq!(b.precos_lojas("789", Some(9999)).expect("nada"), None);
+    }
+
+    fn preco(m: &str, por: i64, por_cmp: i64) -> PrecoGravar {
+        PrecoGravar {
+            market_id: m.into(),
+            situacao: Some(Situacao::Ok),
+            por: Some(por),
+            por_cmp: Some(por_cmp),
+            ..PrecoGravar::default()
+        }
+    }
+
+    #[test]
+    fn granel_ordena_as_lojas_pelo_preco_do_kg() {
+        let mut b = Banco::em_memoria().expect("banco");
+        com_produtos(&mut b, &["8183"]);
+        // 1,6 kg a 175,82 (109,89/kg) contra 1 kg a 115,00
+        b.gravar_checagem(&checagem(vec![ResultadoGravar {
+            barcode: "8183".into(),
+            menor: Some(10989),
+            motivo: "novo".into(),
+            precos: vec![preco("um", 11500, 11500), preco("grande", 17582, 10989)],
+            base: Some(Base::Por(Unidade::Kg)),
+            ..ResultadoGravar::default()
+        }]))
+        .expect("grava");
+        let l = b.precos_lojas("8183", None).expect("le").expect("tem");
+        assert!(l.por_unidade);
+        assert_eq!(
+            l.linhas
+                .iter()
+                .map(|x| (x.market_id.as_str(), x.por, x.por_cmp))
+                .collect::<Vec<_>>(),
+            [("grande", 17582, 10989), ("um", 11500, 11500)]
+        );
+        assert!(b.vitrine("2000").expect("v")[0].granel);
+    }
+
+    #[test]
+    fn migracao_3_acha_a_ultima_checagem_pela_data() {
+        let pasta = std::env::temp_dir().join(format!("dados-m3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        std::fs::create_dir_all(&pasta).expect("pasta");
+        let arq = pasta.join("m.db");
+        {
+            let c = Connection::open(&arq).expect("antigo");
+            c.execute_batch(MIGRACOES[0]).expect("1");
+            c.execute_batch(MIGRACOES[1]).expect("2");
+            // a de id 2 foi importada depois, mas e mais antiga; a 3 nao teve resposta
+            c.execute_batch(
+                "CREATE TABLE meta (chave TEXT PRIMARY KEY, valor TEXT);
+                 INSERT INTO meta VALUES ('versao', '2');
+                 INSERT INTO produtos (barcode, nome) VALUES ('1', 'A'), ('2', 'B');
+                 INSERT INTO checagens (id, inicio, fim, origem) VALUES
+                    (1, '2026-12-16T08:00', '2026-12-16T08:01', 'agenda'),
+                    (2, '2026-12-01T08:00', '2026-12-01T08:01', 'importada'),
+                    (3, '2026-12-17T08:00', '2026-12-17T08:01', 'agenda');
+                 INSERT INTO resultados (checagem, barcode, menor, motivo) VALUES
+                    (1, '1', 900, 'novo'), (2, '1', 800, 'importado'), (3, '1', NULL, 'sem_dados');
+                 INSERT INTO estado_produto VALUES ('1', 1, 900, '{}', '[]', NULL, 0, 0, 0);",
+            )
+            .expect("dados");
+        }
+        let mut b = Banco::abrir(&arq).expect("migra");
+        let u = b.ultimas_checagens().expect("ultimas");
+        assert_eq!(u.get("1").map(String::as_str), Some("2026-12-16T08:01"));
+        assert_eq!(u.get("2"), None);
+        assert_eq!(b.vitrine("2026-12-10").expect("v")[0].menor, Some(900));
+        // antes da 0.5.3 a base e desconhecida
+        assert_eq!(b.estados().expect("e")["1"].base, None);
+        // checagem mais antiga nao volta a ultima; mais nova avanca
+        for (dia, espera) in [("2026-12-02", "2026-12-16"), ("2026-12-18", "2026-12-18")] {
+            let mut c = checagem(vec![ResultadoGravar {
+                barcode: "1".into(),
+                motivo: "igual".into(),
+                ..ResultadoGravar::default()
+            }]);
+            c.inicio = format!("{dia}T08:00");
+            c.fim = format!("{dia}T08:01");
+            b.gravar_checagem(&c).expect("grava");
+            let u = b.ultimas_checagens().expect("u");
+            assert!(u["1"].starts_with(espera), "{u:?}");
+        }
+        drop(b);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn produto_apagado_durante_a_checagem_nao_deixa_sobras() {
+        let mut b = Banco::em_memoria().expect("banco");
+        com_produtos(&mut b, &["1"]);
+        let r = |bc: &str| ResultadoGravar {
+            barcode: bc.into(),
+            motivo: "novo".into(),
+            precos: vec![preco("a", 100, 100)],
+            estado: Some(EstadoProduto::default()),
+            ..ResultadoGravar::default()
+        };
+        b.gravar_checagem(&checagem(vec![r("1"), r("apagado")]))
+            .expect("grava");
+        for t in ["resultados", "precos", "estado_produto"] {
+            assert_eq!(b.contar(t).expect("conta"), 1, "{t}");
+        }
+        // apagar leva junto precos e checagem vazia
+        b.remover_produto("1", true).expect("remove");
+        for t in ["checagens", "resultados", "precos", "estado_produto"] {
+            assert_eq!(b.contar(t).expect("conta"), 0, "{t}");
+        }
+    }
+
+    #[test]
+    fn copias_de_apagar_ficam_30_dias() {
+        let dia = 24 * 3600 * 1000;
+        let agora = 100 * dia;
+        let cinco = [
+            agora,
+            agora - dia,
+            agora - 2 * dia,
+            agora - 29 * dia,
+            agora - 31 * dia,
+        ];
+        assert_eq!(copias_a_apagar(MOTIVO_APAGAR, &cinco, agora), 1);
+        assert_eq!(copias_a_apagar("antes-esquema-3", &cinco, agora), 2);
+        // as 3 mais novas nunca saem
+        assert_eq!(copias_a_apagar(MOTIVO_APAGAR, &[1, 2, 3], agora), 0);
     }
 }

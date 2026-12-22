@@ -1,4 +1,4 @@
-//! Regras das telas sem egui: textos, desconto, variacao, ordem, filtro, serie e CSV.
+//! Regras das telas sem egui: textos, desconto, variacao, ordem, filtro e serie.
 
 use dados::{Cartao, PontoSerie};
 use nucleo::valores::{Unidade, normalizar, reais};
@@ -18,14 +18,6 @@ impl Ordem {
             Ordem::Recente => "modificação mais recente",
             Ordem::Nome => "nome",
         }
-    }
-}
-
-pub fn sigla(u: Unidade) -> &'static str {
-    match u {
-        Unidade::L => "L",
-        Unidade::Kg => "kg",
-        Unidade::Un => "un",
     }
 }
 
@@ -104,10 +96,10 @@ pub fn texto_unidade(c: &Cartao) -> String {
         return String::new();
     };
     if c.granel {
-        return format!("/{}", sigla(u));
+        return format!("/{}", u.sigla());
     }
     match por_unidade(c, m) {
-        Some(p) if u != Unidade::Un => format!("{}/{}", reais(p), sigla(u)),
+        Some(p) if u != Unidade::Un => format!("{}/{}", reais(p), u.sigla()),
         _ => String::new(),
     }
 }
@@ -223,28 +215,16 @@ pub fn por_dia(serie: &[PontoSerie]) -> Vec<Dia> {
     saida
 }
 
-/// CSV para planilha brasileira: ";" e virgula decimal.
-pub fn csv(nome: &str, serie: &[PontoSerie]) -> String {
-    let campo = |s: &str| {
-        if s.contains([';', '"', '\n']) {
-            format!("\"{}\"", s.replace('"', "\"\""))
-        } else {
-            s.to_string()
-        }
+/// Tira da serie os pontos em outra base de comparacao (preco da embalagem x preco por
+/// kg/L): lado a lado pareceriam uma mudanca de preco. Vale a base do ultimo ponto com
+/// base conhecida; pontos antigos, sem base gravada, ficam. Devolve quantos sairam.
+pub fn so_mesma_base(serie: &mut Vec<PontoSerie>) -> usize {
+    let Some(atual) = serie.iter().rev().find_map(|p| p.base) else {
+        return 0;
     };
-    let valor = |c: Option<i64>| c.map(|c| reais(c).replace('.', "")).unwrap_or_default();
-    let mut o = String::from("produto;quando;menor;de;sem estoque\n");
-    for p in serie {
-        o.push_str(&format!(
-            "{};{};{};{};{}\n",
-            campo(nome),
-            campo(&p.quando),
-            valor(p.menor),
-            valor(p.de),
-            if p.menor.is_none() { "sim" } else { "" }
-        ));
-    }
-    o
+    let antes = serie.len();
+    serie.retain(|p| p.base.is_none_or(|b| b == atual));
+    antes - serie.len()
 }
 
 #[cfg(test)]
@@ -259,6 +239,7 @@ pub(crate) mod testes {
             menor,
             de: None,
             marcas: 0,
+            base: None,
         }
     }
 
@@ -278,7 +259,6 @@ pub(crate) mod testes {
             granel: false,
             lojas: vec!["Hiper".into(), "Mix".into(), "Express".into()],
             campanhas: vec![],
-            avisado: menor,
             serie: vec![],
         }
     }
@@ -418,7 +398,7 @@ pub(crate) mod testes {
     }
 
     #[test]
-    fn dias_e_csv() {
+    fn resumo_por_dia() {
         let s = vec![
             ponto("2026-12-15T08:00", Some(900)),
             ponto("2026-12-15T14:00", None),
@@ -431,10 +411,26 @@ pub(crate) mod testes {
             (d[0].menor, d[0].maior, d[0].ultimo, d[0].checagens),
             (Some(900), Some(950), Some(950), 3)
         );
-        let t = csv("Leite; 1L", &s);
-        assert!(t.starts_with("produto;quando;menor;de;sem estoque\n"));
-        assert!(t.contains("\"Leite; 1L\";2026-12-15T08:00;9,00;;\n"), "{t}");
-        assert!(t.contains(";2026-12-15T14:00;;;sim\n"), "{t}");
-        assert!(t.contains(";1249,90;"), "{t}");
+    }
+
+    #[test]
+    fn serie_nao_mistura_unidades() {
+        use nucleo::decisao::Base;
+        let com = |q: &str, v, b| PontoSerie {
+            base: b,
+            ..ponto(q, Some(v))
+        };
+        let mut s = vec![
+            ponto("2026-12-01T08:00", Some(500)),
+            com("2026-12-02T08:00", 1000, Some(Base::Por(Unidade::Kg))),
+            com("2026-12-03T08:00", 510, Some(Base::Embalagem)),
+            ponto("2026-12-04T08:00", None),
+        ];
+        assert_eq!(so_mesma_base(&mut s), 1);
+        assert_eq!(
+            s.iter().map(|p| p.menor).collect::<Vec<_>>(),
+            [Some(500), Some(510), None]
+        );
+        assert_eq!(so_mesma_base(&mut s), 0);
     }
 }

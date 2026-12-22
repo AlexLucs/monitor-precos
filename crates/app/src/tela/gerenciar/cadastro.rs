@@ -1,6 +1,35 @@
 //! Aba Cadastro: busca, adicionar, editar e remover produtos.
 
 use super::*;
+use crate::tela::campo;
+
+/// O que a pessoa pediu numa linha da lista de produtos.
+#[derive(Clone, Copy)]
+enum Acao {
+    Subir,
+    Descer,
+    Ativar,
+    Editar,
+    Remover,
+}
+
+impl Edicao {
+    fn de_candidato(c: Candidato) -> Edicao {
+        Edicao {
+            novo: true,
+            nome: nome_limpo(&c.nome),
+            medida: c.medida.as_ref().map(texto_medida).unwrap_or_default(),
+            alvo: String::new(),
+            intervalo: None,
+            ativo: true,
+            foto: c.foto,
+            por_loja: c.por_loja,
+            granel: c.granel,
+            barcode: c.barcode,
+            erro: None,
+        }
+    }
+}
 
 impl App {
     pub(in crate::tela) fn aba_cadastro(
@@ -29,18 +58,28 @@ impl App {
             .filter(|l| l.loja.ativa)
             .map(|l| l.loja.market_id.clone())
             .collect();
+        self.busca_cadastro(ui, ctx, p, &ativas);
+        if let Some(c) = self.resultados_busca(ui, p, ativas.len()) {
+            self.ger.edicao = Some(Edicao::de_candidato(c));
+        }
+        if let Some((i, a)) = self.lista_cadastro(ui, p) {
+            self.aplicar_acao(ctx, i, a);
+        }
+        self.janela_edicao(ctx, p);
+        self.janela_remocao(ctx, p);
+    }
+
+    /// Campo de busca e botao; a busca roda numa thread.
+    fn busca_cadastro(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Paleta,
+        ativas: &[String],
+    ) {
         ui.horizontal(|ui| {
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.ger.termo)
-                    .hint_text("ex.: coca zero 2l  ou  7894900701517")
-                    .char_limit(crate::tela::formulario::LIMITE_CAMPO)
-                    .desired_width(360.0),
-            );
-            crate::tela::campo::menu(
-                &r,
-                &mut self.ger.termo,
-                crate::tela::formulario::LIMITE_CAMPO,
-            );
+            let dica = "ex.: coca zero 2l  ou  7894900701517";
+            let r = campo::linha(ui, &mut self.ger.termo, dica, 360.0);
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let pode =
                 !self.ger.buscando && !self.ger.termo.trim().is_empty() && !ativas.is_empty();
@@ -59,7 +98,7 @@ impl App {
                     self.tx.clone(),
                     ctx.clone(),
                 );
-                let lojas = ativas.clone();
+                let lojas = ativas.to_vec();
                 std::thread::spawn(move || {
                     let c = Cliente::novo(API_BASE);
                     let b = buscar_candidatos(&c, &termo, &lojas, Instant::now() + PRAZO_BUSCA);
@@ -77,6 +116,10 @@ impl App {
                 ui.label(RichText::new("escolha as lojas na aba Lojas primeiro").color(p.fraco));
             }
         });
+    }
+
+    /// Resultado da busca; devolve o produto escolhido.
+    fn resultados_busca(&self, ui: &mut egui::Ui, p: &Paleta, ativas: usize) -> Option<Candidato> {
         let mut escolhido: Option<Candidato> = None;
         if let Some(b) = &self.ger.busca {
             ui.add_space(6.0);
@@ -144,7 +187,7 @@ impl App {
                                             RichText::new(format!(
                                                 "em {} de {} lojas",
                                                 c.lojas.len(),
-                                                ativas.len()
+                                                ativas
                                             ))
                                             .color(p.fraco),
                                         );
@@ -168,21 +211,11 @@ impl App {
                         });
                 });
         }
-        if let Some(c) = escolhido {
-            self.ger.edicao = Some(Edicao {
-                novo: true,
-                nome: nome_limpo(&c.nome),
-                medida: c.medida.as_ref().map(texto_medida).unwrap_or_default(),
-                alvo: String::new(),
-                intervalo: None,
-                ativo: true,
-                foto: c.foto,
-                por_loja: c.por_loja,
-                granel: c.granel,
-                barcode: c.barcode,
-                erro: None,
-            });
-        }
+        escolhido
+    }
+
+    /// Produtos ja cadastrados; devolve a linha e o que foi pedido nela.
+    fn lista_cadastro(&self, ui: &mut egui::Ui, p: &Paleta) -> Option<(usize, Acao)> {
         ui.add_space(12.0);
         ui.label(
             RichText::new(format!("Na lista ({})", self.ger.produtos.len()))
@@ -191,7 +224,7 @@ impl App {
         );
         ui.add_space(4.0);
         let n = self.ger.produtos.len();
-        let mut acao: Option<(usize, &'static str)> = None;
+        let mut acao: Option<(usize, Acao)> = None;
         egui::ScrollArea::vertical()
             .id_salt("lista_cad")
             .auto_shrink(false)
@@ -220,14 +253,14 @@ impl App {
                                     .on_hover_text("subir")
                                     .clicked()
                                 {
-                                    acao = Some((i, "subir"));
+                                    acao = Some((i, Acao::Subir));
                                 }
                                 if ui
                                     .add_enabled(i + 1 < n, egui::Button::new("▼").small())
                                     .on_hover_text("descer")
                                     .clicked()
                                 {
-                                    acao = Some((i, "descer"));
+                                    acao = Some((i, Acao::Descer));
                                 }
                             });
                             let mut ativo = g.produto.ativo;
@@ -236,7 +269,7 @@ impl App {
                                 .on_hover_text("desmarque para pausar")
                                 .changed()
                             {
-                                acao = Some((i, "ativo"));
+                                acao = Some((i, Acao::Ativar));
                             }
                             let cor = if g.produto.ativo { p.texto } else { p.fraco };
                             ui.label(RichText::new(&g.produto.nome).color(cor));
@@ -270,13 +303,13 @@ impl App {
                             ui.label(RichText::new(g.checagens.to_string()).color(p.fraco));
                             ui.horizontal(|ui| {
                                 if ui.button("Editar").clicked() {
-                                    acao = Some((i, "editar"));
+                                    acao = Some((i, Acao::Editar));
                                 }
                                 if ui
                                     .button(RichText::new("Remover").color(VERMELHO))
                                     .clicked()
                                 {
-                                    acao = Some((i, "remover"));
+                                    acao = Some((i, Acao::Remover));
                                 }
                             });
                             ui.end_row();
@@ -286,16 +319,18 @@ impl App {
                     ui.label(RichText::new("nenhum produto ainda").color(p.fraco));
                 }
             });
-        if let Some((i, a)) = acao
-            && let Some(g) = self.ger.produtos.get(i).cloned()
-        {
+        acao
+    }
+
+    fn aplicar_acao(&mut self, ctx: &egui::Context, i: usize, a: Acao) {
+        if let Some(g) = self.ger.produtos.get(i).cloned() {
             let bc = g.produto.barcode.clone();
             match a {
-                "subir" | "descer" => {
-                    let d = if a == "subir" { -1 } else { 1 };
+                Acao::Subir | Acao::Descer => {
+                    let d = if matches!(a, Acao::Subir) { -1 } else { 1 };
                     self.executar(ctx, move |b| b.mover_produto(&bc, d).map(|_| String::new()));
                 }
-                "ativo" => {
+                Acao::Ativar => {
                     let mut pr = g.produto.clone();
                     pr.ativo = !pr.ativo;
                     let iv = g.intervalo_min;
@@ -308,7 +343,7 @@ impl App {
                         ))
                     });
                 }
-                "editar" => {
+                Acao::Editar => {
                     self.ger.edicao = Some(Edicao {
                         novo: false,
                         barcode: bc,
@@ -328,32 +363,26 @@ impl App {
                         erro: None,
                     });
                 }
-                _ => {
+                Acao::Remover => {
                     self.ger.remocao = Some(Remocao {
                         barcode: bc,
                         nome: g.produto.nome.clone(),
-                        apagar: true,
+                        // o padrao guarda o historico: apagar e escolha da pessoa
+                        apagar: false,
                     });
                 }
             }
         }
-        self.janela_edicao(ctx, p);
-        self.janela_remocao(ctx, p);
     }
 
     pub(in crate::tela) fn janela_edicao(&mut self, ctx: &egui::Context, p: &Paleta) {
         let Some(e) = &mut self.ger.edicao else {
             return;
         };
-        let lojas: Vec<(String, Option<i64>)> = e
-            .por_loja
+        let lojas = e.por_loja.clone();
+        let nomes: Vec<String> = lojas
             .iter()
-            .map(|(id, pr)| (id.clone(), *pr))
-            .collect();
-        let nomes: Vec<String> = lojas.iter().map(|(id, _)| id.clone()).collect();
-        let nomes: Vec<String> = nomes
-            .iter()
-            .map(|id| {
+            .map(|(id, _)| {
                 self.ger
                     .lojas_db
                     .iter()
@@ -385,21 +414,13 @@ impl App {
                 .spacing([10.0, 8.0])
                 .show(ui, |ui| {
                     ui.label("Nome");
-                    ui.add(egui::TextEdit::singleline(&mut e.nome).desired_width(320.0));
+                    campo::linha(ui, &mut e.nome, "", 320.0);
                     ui.end_row();
                     ui.label("Medida");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut e.medida)
-                            .hint_text("ex.: 2 L, 500 g, 12 un")
-                            .desired_width(160.0),
-                    );
+                    campo::linha(ui, &mut e.medida, "ex.: 2 L, 500 g, 12 un", 160.0);
                     ui.end_row();
                     ui.label("Alvo (R$)");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut e.alvo)
-                            .hint_text("opcional, ex.: 7,99")
-                            .desired_width(160.0),
-                    );
+                    campo::linha(ui, &mut e.alvo, "opcional, ex.: 7,99", 160.0);
                     ui.end_row();
                     ui.label("Intervalo");
                     ui.horizontal(|ui| {
@@ -528,7 +549,8 @@ impl App {
             );
             ui.label(
                 RichText::new(if rm.apagar {
-                    "O histórico some de vez e não pode ser recuperado."
+                    "O histórico sai do app. Antes, uma cópia do banco vai para a pasta copias \
+                     (aba Sobre) e fica lá por 30 dias."
                 } else {
                     "O histórico fica guardado e volta se você adicionar o produto de novo."
                 })
@@ -553,6 +575,4 @@ impl App {
             self.ger.remocao = None;
         }
     }
-
-    // ---------------------------------------------------------------- lojas
 }

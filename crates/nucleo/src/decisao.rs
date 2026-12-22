@@ -4,9 +4,25 @@
 use std::collections::HashMap;
 
 use crate::resumo::Resumo;
+use crate::valores::Unidade;
 
 pub const CHECAGENS_PARA_SUMIDO: u32 = 3;
 pub const ESTREIA_ESPERA: u32 = 3;
+
+/// Em que base os precos de uma checagem foram comparados.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Base {
+    /// Preco da embalagem (todas as lojas vendem a mesma medida).
+    Embalagem,
+    /// Preco por L, kg ou un (granel ou medidas diferentes entre as lojas).
+    Por(Unidade),
+}
+
+impl From<Option<Unidade>> for Base {
+    fn from(u: Option<Unidade>) -> Base {
+        u.map_or(Base::Embalagem, Base::Por)
+    }
+}
 
 /// Estado de um produto entre checagens (espelha publicado[barcode] do Python).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -21,6 +37,8 @@ pub struct EstadoProduto {
     pub sumido: u32,
     pub aviso_sumido: bool,
     pub espera: u32,
+    /// Base em que `menor` e `precos` foram comparados; None = gravado antes da 0.5.3.
+    pub base: Option<Base>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,10 +219,14 @@ pub fn processar(
             estado.sumido = 0;
             estado.aviso_sumido = false;
             decisao.abaixo_do_alvo = alvo.is_some_and(|a| menor < a);
-            let mudou = estado.menor != Some(Some(menor)) || !novas.is_empty();
-            if mudou {
-                let anterior = estado.menor.flatten();
-                if anterior != Some(menor) {
+            let anterior = estado.menor.flatten();
+            // uma loja com outra medida entrou ou saiu: 4,50/L e 9,00 a embalagem podem ser
+            // o mesmo preco. Troca a referencia sem avisar (diferente do Python).
+            let base = Base::from(resumo.por_unidade);
+            let outra_base = anterior.is_some() && estado.base.is_some_and(|b| b != base);
+            let preco_mudou = anterior != Some(menor) && !outra_base;
+            if preco_mudou || outra_base || !novas.is_empty() {
+                if preco_mudou {
                     decisao.avisos.push(TipoAviso::Preco {
                         anterior,
                         novo: menor,
@@ -235,7 +257,8 @@ pub fn processar(
                         }
                     }
                 }
-                for m in &falhas {
+                // precos guardados na outra base nao servem para comparar
+                for m in falhas.iter().filter(|_| !outra_base) {
                     if let Some(p) = estado.precos.get(m) {
                         precos.insert(m.clone(), *p);
                     }
@@ -244,10 +267,13 @@ pub fn processar(
                 estado.menor = Some(Some(menor));
                 decisao.motivo = if anterior.is_none() {
                     Motivo::Novo
-                } else {
+                } else if preco_mudou || !novas.is_empty() {
                     Motivo::Mudou
+                } else {
+                    Motivo::Igual
                 };
             }
+            estado.base = Some(base);
         }
     }
     estado.camps = ativas;
@@ -562,5 +588,48 @@ mod testes {
         let d = c.checar(todas(8.5), None);
         assert_eq!(d.avisos.len(), 1);
         assert!(d.nota.is_none());
+    }
+
+    #[test]
+    fn loja_com_outra_medida_que_sai_nao_gera_aviso() {
+        let com = |m: &str, por: f64, med: f64| {
+            PorLoja::Hit(
+                Hit::de_json(&hit_json(
+                    m,
+                    "111",
+                    10.0,
+                    por,
+                    5.0,
+                    med,
+                    "L",
+                    serde_json::json!({}),
+                ))
+                .unwrap(),
+            )
+        };
+        let mut c = Cenario::novo();
+        // 2 L a 9,00 e 1 L a 9,00: compara por litro
+        let duas = || vec![("m0", com("m0", 9.0, 2.0)), ("m1", com("m1", 9.0, 1.0))];
+        assert_eq!(c.checar(duas(), None).motivo, Motivo::Novo);
+        assert_eq!(c.est.menor, Some(Some(450)));
+        assert_eq!(c.est.base, Some(Base::Por(Unidade::L)));
+        // a de 1 L saiu: volta para a embalagem, sem aviso
+        let uma = |v: f64| vec![("m0", com("m0", v, 2.0))];
+        let d = c.checar(uma(9.0), None);
+        assert_eq!((d.motivo, d.avisos.len()), (Motivo::Igual, 0));
+        assert_eq!(c.est.menor, Some(Some(900)));
+        assert_eq!(c.est.base, Some(Base::Embalagem));
+        // mudanca de verdade na mesma base avisa
+        let d = c.checar(uma(8.0), None);
+        assert_eq!(
+            d.avisos,
+            vec![TipoAviso::Preco {
+                anterior: Some(900),
+                novo: 800
+            }]
+        );
+        // estado de antes da 0.5.3 (base desconhecida) compara como sempre
+        c.est.base = None;
+        assert_eq!(c.checar(uma(7.0), None).avisos.len(), 1);
     }
 }

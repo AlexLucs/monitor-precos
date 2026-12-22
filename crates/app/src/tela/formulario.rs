@@ -116,7 +116,22 @@ pub fn ler_medida(t: &str) -> Result<Option<Medida>, String> {
         .find(|c: char| c.is_alphabetic())
         .ok_or_else(|| format!("medida sem unidade: {}", t.trim()))?;
     let (n, u) = s.split_at(corte);
-    let v = numero(n).ok_or_else(|| format!("medida inválida: {}", t.trim()))?;
+    // em g e ml o ponto com 3 digitos separa os milhares: "1.000 g" e 1 kg, nao 1 g
+    let milhar = matches!(u.trim(), "ml" | "g" | "gr" | "gramas")
+        && n.trim().split('.').skip(1).count() > 0
+        && n.trim().split('.').enumerate().all(|(i, p)| {
+            (if i == 0 {
+                (1..=3).contains(&p.len())
+            } else {
+                p.len() == 3
+            }) && p.chars().all(|c| c.is_ascii_digit())
+        });
+    let n = if milhar {
+        n.replace('.', "")
+    } else {
+        n.to_string()
+    };
+    let v = numero(&n).ok_or_else(|| format!("medida inválida: {}", t.trim()))?;
     let (valor, unidade) = match u.trim() {
         "l" | "lt" | "litro" | "litros" => (v, Unidade::L),
         "ml" => (v / 1000.0, Unidade::L),
@@ -143,25 +158,6 @@ pub fn texto_medida(m: &Medida) -> String {
         Unidade::Kg => format!("{} kg", decimal(m.valor)),
         Unidade::Un => format!("{} un", decimal(m.valor)),
     }
-}
-
-/// Intervalo digitado: "30 min", "2 h", "1 d", "45" (minutos). Entre 5 min e 30 dias.
-pub fn ler_intervalo(t: &str) -> Result<i64, String> {
-    let s = t.trim().to_lowercase();
-    let corte = s.find(|c: char| c.is_alphabetic()).unwrap_or(s.len());
-    let (n, u) = s.split_at(corte);
-    let v = numero(n).ok_or_else(|| format!("intervalo inválido: {}", t.trim()))?;
-    let fator = match u.trim() {
-        "" | "m" | "min" | "mins" | "minuto" | "minutos" => 1.0,
-        "h" | "hr" | "hora" | "horas" => 60.0,
-        "d" | "dia" | "dias" => 1440.0,
-        _ => return Err(format!("unidade de tempo desconhecida: {}", u.trim())),
-    };
-    let min = (v * fator).round() as i64;
-    if !(INTERVALO_MIN..=INTERVALO_MAX).contains(&min) {
-        return Err("o intervalo vai de 5 min a 30 dias".into());
-    }
-    Ok(min)
 }
 
 /// Unidade escolhida no campo de tempo (numero + unidade, sem formato para adivinhar).
@@ -305,23 +301,16 @@ mod testes {
             texto_medida(&ler_medida("400g").expect("ok").expect("m")),
             "400 g"
         );
+        // ponto de milhar so em g e ml
+        let valor = |t: &str| ler_medida(t).expect("ok").expect("m").valor;
+        assert_eq!(valor("1.000 g"), 1.0);
+        assert_eq!(valor("1.500ml"), 1.5);
+        assert_eq!(valor("1.5 L"), 1.5);
+        assert_eq!(valor("1.250 kg"), 1.25);
+        assert_eq!(valor("350.5 g"), 0.3505);
         assert_eq!(ler_medida(""), Ok(None));
         assert!(ler_medida("12").is_err());
         assert!(ler_medida("3 xícaras").is_err());
-    }
-
-    #[test]
-    fn intervalos() {
-        assert_eq!(ler_intervalo("30 min"), Ok(30));
-        assert_eq!(ler_intervalo("2 h"), Ok(120));
-        assert_eq!(ler_intervalo("1,5h"), Ok(90));
-        assert_eq!(ler_intervalo("1 d"), Ok(1440));
-        assert_eq!(ler_intervalo("45"), Ok(45));
-        assert!(ler_intervalo("2 min").is_err());
-        assert!(ler_intervalo("31 d").is_err());
-        assert_eq!(texto_intervalo(90), "1 h 30 min");
-        assert_eq!(texto_intervalo(1440), "1 d");
-        assert_eq!(texto_intervalo(5), "5 min");
     }
 
     #[test]

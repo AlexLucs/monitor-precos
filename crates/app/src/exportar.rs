@@ -2,7 +2,10 @@
 //! no estilo das paginas do script antigo (degraus, tracejado depois de 24 h sem
 //! checagem), e um .csv com os mesmos pontos.
 
-use nucleo::valores::reais;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use nucleo::valores::{data_hora, reais};
 
 /// Uma linha do grafico. `pontos`: (quando "AAAA-MM-DDTHH:MM...", centavos; None = sem estoque).
 #[derive(Debug, Clone)]
@@ -25,13 +28,6 @@ const MB: f64 = 30.0;
 fn minutos(q: &str) -> Option<i64> {
     let t = chrono::NaiveDateTime::parse_from_str(q.get(..16)?, "%Y-%m-%dT%H:%M").ok()?;
     Some(t.and_utc().timestamp() / 60)
-}
-
-fn data_hora(q: &str) -> String {
-    match (q.get(..4), q.get(5..7), q.get(8..10), q.get(11..16)) {
-        (Some(a), Some(m), Some(d), Some(h)) => format!("{d}/{m}/{a} {h}"),
-        _ => q.to_string(),
-    }
 }
 
 fn esc(t: &str) -> String {
@@ -256,6 +252,9 @@ pub fn html(
     )
 }
 
+/// Quanto do nome do produto entra no nome do arquivo.
+const NOME_MAX: usize = 40;
+
 /// Nome de arquivo sem caracteres proibidos no Windows.
 pub fn nome_arquivo(base: &str) -> String {
     let limpo: String = base
@@ -269,7 +268,8 @@ pub fn nome_arquivo(base: &str) -> String {
         })
         .collect();
     let limpo = limpo.split_whitespace().collect::<Vec<_>>().join(" ");
-    let limpo: String = limpo.chars().take(60).collect();
+    let limpo: String = limpo.chars().take(NOME_MAX).collect();
+    let limpo = limpo.trim_end().to_string();
     if limpo.is_empty() {
         "historico".into()
     } else {
@@ -277,19 +277,69 @@ pub fn nome_arquivo(base: &str) -> String {
     }
 }
 
-/// Grava o .html e o .csv (mesmo nome) e devolve os dois caminhos.
+/// Data e hora curtas que entram no nome dos dois arquivos: "2026-12-22 1530".
+pub const FORMATO_CARIMBO: &str = "%Y-%m-%d %H%M";
+
+/// Caminhos (.html, .csv) a partir do que a pessoa escolheu: mesmo nome nos dois, sempre
+/// com o carimbo e sem repetir nenhum arquivo que ja exista.
+fn par_livre(escolhido: &Path, carimbo: &str) -> (PathBuf, PathBuf) {
+    let nome = escolhido
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    // so tira a extensao conhecida: "Coca 1.5L" nao perde o ".5L"
+    let sem_ext = nome
+        .rsplit_once('.')
+        .filter(|(_, e)| ["html", "htm", "csv"].contains(&e.to_lowercase().as_str()))
+        .map_or(nome.as_str(), |(n, _)| n)
+        .trim();
+    let base = if sem_ext.contains(carimbo) {
+        sem_ext.to_string()
+    } else {
+        format!("{sem_ext} {carimbo}").trim().to_string()
+    };
+    let pasta = escolhido.parent().unwrap_or(Path::new(""));
+    let mut n = 1;
+    loop {
+        let nome = if n == 1 {
+            base.clone()
+        } else {
+            format!("{base} ({n})")
+        };
+        let par = (
+            pasta.join(format!("{nome}.html")),
+            pasta.join(format!("{nome}.csv")),
+        );
+        if !par.0.exists() && !par.1.exists() {
+            return par;
+        }
+        n += 1;
+    }
+}
+
+/// Grava um arquivo que ainda nao existe (nunca por cima de outro).
+fn gravar_novo(arq: &Path, dados: &[u8]) -> Result<(), String> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(arq)
+        .and_then(|mut a| a.write_all(dados))
+        .map_err(|e| format!("{}: {e}", arq.display()))
+}
+
+/// Grava o .html e o .csv (mesmo nome, com o carimbo) e devolve os dois caminhos.
 pub fn gravar(
-    html_arq: &std::path::Path,
+    escolhido: &Path,
+    carimbo: &str,
     html_txt: &str,
     csv_txt: &str,
-) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
-    let html_arq = html_arq.with_extension("html");
-    let csv_arq = html_arq.with_extension("csv");
-    std::fs::write(&html_arq, html_txt).map_err(|e| format!("{}: {e}", html_arq.display()))?;
+) -> Result<(PathBuf, PathBuf), String> {
+    let (html_arq, csv_arq) = par_livre(escolhido, carimbo);
+    gravar_novo(&html_arq, html_txt.as_bytes())?;
     // BOM: o Excel reconhece o UTF-8 (acentos)
     let mut b = vec![0xEF, 0xBB, 0xBF];
     b.extend_from_slice(csv_txt.as_bytes());
-    std::fs::write(&csv_arq, b).map_err(|e| format!("{}: {e}", csv_arq.display()))?;
+    gravar_novo(&csv_arq, &b)?;
     Ok((html_arq, csv_arq))
 }
 
@@ -365,5 +415,31 @@ mod testes {
     fn nome_de_arquivo_seguro() {
         assert_eq!(nome_arquivo("Café 3:1 / 500g?"), "Café 3 1 500g");
         assert_eq!(nome_arquivo("///"), "historico");
+    }
+
+    #[test]
+    fn exporta_sem_repetir_nome() {
+        let d = std::env::temp_dir().join(format!("mp-exp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let q = "2026-12-22 1530";
+        let nome = |p: &Path| p.file_name().unwrap().to_string_lossy().to_string();
+        // nome sugerido (ja com o carimbo)
+        let (h, c) = gravar(&d.join("Coca Zero 2026-12-22 1530.html"), q, "h1", "c1").unwrap();
+        assert_eq!(nome(&h), "Coca Zero 2026-12-22 1530.html");
+        assert_eq!(nome(&c), "Coca Zero 2026-12-22 1530.csv");
+        // de novo no mesmo minuto: os dois ganham o mesmo numero e nada e trocado
+        let (h2, c2) = gravar(&h, q, "h2", "c2").unwrap();
+        assert_eq!(nome(&h2), "Coca Zero 2026-12-22 1530 (2).html");
+        assert_eq!(nome(&c2), "Coca Zero 2026-12-22 1530 (2).csv");
+        assert_eq!(std::fs::read_to_string(&h).unwrap(), "h1");
+        // nome digitado: recebe data e hora; um .csv que ja existia fica como estava
+        std::fs::write(d.join("leite 1.5L 2026-12-22 1530.csv"), "meu").unwrap();
+        let (h3, c3) = gravar(&d.join("leite 1.5L"), q, "h3", "c3").unwrap();
+        assert_eq!(nome(&h3), "leite 1.5L 2026-12-22 1530 (2).html");
+        assert_eq!(nome(&c3), "leite 1.5L 2026-12-22 1530 (2).csv");
+        let meu = std::fs::read_to_string(d.join("leite 1.5L 2026-12-22 1530.csv"));
+        assert_eq!(meu.unwrap(), "meu");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

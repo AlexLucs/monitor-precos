@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use dados::{Banco, Estatisticas};
 use eframe::egui::{self, RichText};
 use egui_plot::{Bar, BarChart, Plot};
-use nucleo::valores::reais;
+use nucleo::valores::{data_hora, reais};
 
 use super::tema::{AZUL, Paleta, VERDE, VERMELHO, negrito};
 use super::{App, Msg};
@@ -57,13 +57,6 @@ pub fn grade_cartoes(largura: f32) -> (usize, f32) {
     (n, w.max(120.0))
 }
 
-fn data_hora(q: &str) -> String {
-    match (q.get(..4), q.get(5..7), q.get(8..10), q.get(11..16)) {
-        (Some(a), Some(m), Some(d), Some(h)) => format!("{d}/{m}/{a} {h}"),
-        _ => q.to_string(),
-    }
-}
-
 /// "3 min", "2 h 5 min", "4 dias 3 h".
 pub fn duracao(s: u64) -> String {
     let (d, h, m) = (s / 86_400, s % 86_400 / 3600, s % 3600 / 60);
@@ -81,17 +74,6 @@ pub fn tamanho(b: u64) -> String {
     } else {
         format!("{:.1} MB", b as f64 / 1024.0 / 1024.0).replace('.', ",")
     }
-}
-
-/// Ultimas linhas de erro do log (mais recente primeiro).
-fn erros_do_log(pasta: &std::path::Path, n: usize) -> Vec<String> {
-    let t = std::fs::read_to_string(pasta.join(crate::registro::ARQUIVO)).unwrap_or_default();
-    t.lines()
-        .rev()
-        .filter(|l| l.contains("[erro]"))
-        .take(n)
-        .map(str::to_string)
-        .collect()
 }
 
 /// Varios cartoes em grade que ocupa a largura toda.
@@ -181,7 +163,7 @@ impl App {
     }
 
     pub(super) fn aba_estatisticas(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
-        if self.est.pedido_em.is_none_or(|t| t.elapsed() >= ATUALIZAR) {
+        if self.visivel && self.est.pedido_em.is_none_or(|t| t.elapsed() >= ATUALIZAR) {
             self.pedir_estatisticas(ctx);
         }
         ctx.request_repaint_after(ATUALIZAR);
@@ -471,13 +453,7 @@ impl App {
     }
 
     fn funcionamento(&self, ui: &mut egui::Ui, p: &Paleta, e: &Estatisticas) {
-        let pasta = self.banco.parent().map(std::path::Path::to_path_buf);
-        let tam = |n: &str| {
-            pasta
-                .as_ref()
-                .and_then(|d| std::fs::metadata(d.join(n)).ok())
-                .map(|m| tamanho(m.len()))
-        };
+        let disco = self.disco.dados.as_ref();
         egui::Grid::new("funcionamento")
             .num_columns(2)
             .spacing([24.0, 6.0])
@@ -502,15 +478,18 @@ impl App {
                     ),
                     (
                         "Banco de dados",
-                        self.banco
-                            .file_name()
-                            .and_then(|n| tam(&n.to_string_lossy()))
+                        disco
+                            .and_then(|d| d.tam_banco)
+                            .map(tamanho)
                             .unwrap_or("—".into()),
                     ),
                     (
                         "Log",
                         if crate::registro::ligado() {
-                            tam(crate::registro::ARQUIVO).unwrap_or("vazio".into())
+                            disco
+                                .and_then(|d| d.tam_log)
+                                .map(tamanho)
+                                .unwrap_or("vazio".into())
                         } else {
                             "desligado".into()
                         },
@@ -525,10 +504,10 @@ impl App {
     }
 
     fn erros_log(&self, ui: &mut egui::Ui, p: &Paleta) {
-        let Some(d) = self.banco.parent() else {
+        let Some(d) = &self.disco.dados else {
             return;
         };
-        let erros = erros_do_log(d, 5);
+        let erros = &d.erros;
         if erros.is_empty() {
             ui.label(
                 RichText::new(if crate::registro::ligado() {

@@ -12,7 +12,10 @@ pub const LINHA_DE_COMANDO: [(&str, &str); 7] = [
         "--checar",
         "checa os preços uma vez e mostra o resultado no terminal",
     ),
-    ("--resumo", "mostra o menor preço atual de cada produto"),
+    (
+        "--resumo",
+        "mostra, por produto, o menor e o maior preço gravados e quando mudou",
+    ),
     (
         "--importar <pasta>",
         "traz os dados do sistema antigo em Python",
@@ -75,7 +78,7 @@ impl App {
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
                         for (nome, caminho, nota) in [
-                            ("Cópias do banco", pasta.join("copias"), "feitas antes de migrar ou apagar histórico"),
+                            ("Cópias do banco", pasta.join("copias"), "feitas antes de migrar ou apagar histórico; a de apagar fica 30 dias"),
                             ("Sons", pasta.join(crate::som::PASTA), "sons copiados para os alertas"),
                         ] {
                             ui.label(nome);
@@ -100,7 +103,9 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(log.display().to_string()).color(p.fraco));
                             if ui
-                                .add_enabled(log.is_file(), egui::Button::new("Abrir"))
+                                .add_enabled(
+                                    self.disco.dados.as_ref().is_some_and(|d| d.tam_log.is_some()),
+ egui::Button::new("Abrir"))
                                 .on_disabled_hover_text("ligue o log em Ajustes")
                                 .clicked()
                             {
@@ -144,9 +149,13 @@ impl App {
                     {
                         let texto = informacoes(
                             env!("CARGO_PKG_VERSION"),
-                            if crate::banco::instalado() { "instalado" } else { "portátil" },
+                            if self.disco.dados.as_ref().is_some_and(|d| d.instalado) {
+                                "instalado"
+                            } else {
+                                "portátil"
+                            },
                             &format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-                            std::fs::metadata(&self.banco).ok().map(|m| m.len()),
+                            self.disco.dados.as_ref().and_then(|d| d.tam_banco),
                             self.cartoes.len(),
                             self.info.as_ref().map(|i| i.lojas),
                         );

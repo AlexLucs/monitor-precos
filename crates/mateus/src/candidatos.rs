@@ -1,6 +1,7 @@
 //! Busca de produtos para adicionar (porta do buscar_candidatos do Python): busca de texto
 //! (ou por codigo de barras) em cada loja ativa, agrupada por barcode.
 
+use std::sync::Mutex;
 use std::time::Instant;
 
 use nucleo::hit::{Hit, disponivel, medida_hit, preco_por, url_http};
@@ -9,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::constantes::{CAMINHO_BUSCA, FACETS, INDICE_BUSCA, SERVICO};
 use crate::consulta::params_busca;
-use crate::fila::{Ritmo, Sorteio, despachar};
+use crate::fila::{Limitador, Ritmo, Sorteio, despachar};
 use crate::http::{Cliente, Metodo};
 use crate::resposta::hits_ou_none;
 
@@ -124,9 +125,11 @@ pub fn buscar_candidatos(
     } else {
         (termo.trim().to_string(), vec![])
     };
+    let ritmo = Ritmo::default();
     let respostas = despachar(
         lojas.to_vec(),
-        &Ritmo::default(),
+        &ritmo,
+        &Mutex::new(Limitador::novo(ritmo.max_por_minuto)),
         &mut Sorteio::do_relogio(),
         prazo,
         |m: String| {
@@ -139,11 +142,10 @@ pub fn buscar_candidatos(
     let hits: Vec<Option<Vec<Value>>> = respostas
         .iter()
         .map(|r| {
-            if r.ok {
-                r.json.as_ref().and_then(hits_ou_none)
-            } else {
-                None
-            }
+            r.as_ref()
+                .filter(|r| r.ok)
+                .and_then(|r| r.json.as_ref())
+                .and_then(hits_ou_none)
         })
         .collect();
     agrupar(termo, lojas, &hits)

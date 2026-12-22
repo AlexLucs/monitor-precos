@@ -17,7 +17,8 @@ Na página de [Releases](../../releases/latest):
   do `.exe` para guardar os dados ali.
 
 Antes de atualizar a estrutura do banco ou de apagar o histórico de um produto, o app guarda
-uma cópia do banco na pasta `copias`, ao lado dele (as 3 mais recentes de cada tipo).
+uma cópia do banco na pasta `copias`, ao lado dele: as 3 mais recentes de antes de atualizar e,
+por 30 dias, as de antes de apagar um histórico.
 
 Na primeira execução o Windows pode mostrar "o Windows protegeu o computador"
 (o `.exe` não tem assinatura digital paga): clique em **Mais informações → Executar assim
@@ -35,7 +36,7 @@ com um clique.
    **Salvar lojas**. **Escolher entre todas as lojas** abre a lista completa do site, por
    estado e cidade, para incluir lojas de fora da sua região.
 2. **Cadastro:** busque um produto pelo nome (`coca zero 2l`) ou pelo código de barras
-   (`7894900701517`) e clique em **Adicionar**. Dá para definir um preço alvo e um
+   (`7894900701517`) e clique em **Escolher**. Dá para definir um preço alvo e um
    intervalo próprio para cada produto.
 3. Clique em **Checar agora** ou espere a primeira checagem automática.
 
@@ -47,9 +48,9 @@ de quebras de linha e caracteres invisíveis.
 | Aba | O que mostra |
 |---|---|
 | **Produtos** | Vitrine com o menor preço de cada produto agora. O selo verde (−11%) diz quanto o preço está abaixo da média dos últimos 30 dias; o cinza (+9%), quanto está acima. ▼▲ mostram a mudança desde o preço anterior. Ordena por maior desconto, mudança mais recente ou nome. |
-| **Histórico** | Gráfico do produto (7 dias a 1 ano, em R$ ou R$ por kg/L), preços de todas as lojas na última checagem (ou no ponto clicado) e resumo por dia. **Exportar** grava HTML e CSV. |
+| **Histórico** | Gráfico do produto (7 dias a 1 ano, em R$ ou R$ por kg/L), preços de todas as lojas na última checagem (ou no ponto clicado) e resumo por dia. **Exportar** grava HTML e CSV com o nome, a data e a hora, sem trocar arquivos que já existem. |
 | **Comparar** | Até 8 produtos da mesma unidade no mesmo gráfico, por R$/kg ou R$/L. |
-| **Cadastro** | Busca, inclusão, edição e remoção de produtos (remover pergunta se apaga o histórico). |
+| **Cadastro** | Busca, inclusão, edição e remoção de produtos (remover guarda o histórico, a menos que você marque para apagar). |
 | **Avisos** | Mudanças de preço, campanhas novas e produto sem estoque em todas as lojas. Mostra só os não lidos; **Mostrar todos** traz o resto. |
 | **Lojas** | Lojas monitoradas, ordem, distância e se entregam no seu CEP. |
 | **Ajustes** | Tema, intervalo geral, tempo mínimo entre avisos, pausa dos avisos, alerta sonoro e volume, iniciar com o Windows, log em disco. |
@@ -83,7 +84,7 @@ você desligue isso em Ajustes).
 
 | | Instalado | Portátil |
 |---|---|---|
-| Banco, log, sons | `%LOCALAPPDATA%\Monitor de Preços` | pasta `dados` ao lado do `.exe` |
+| Banco, log, `falha.txt` (erros graves), sons | `%LOCALAPPDATA%\Monitor de Preços` | pasta `dados` ao lado do `.exe` |
 | Cópias do banco | `copias` dentro da pasta dos dados | igual |
 
 Tudo pode ser aberto pela aba **Sobre**.
@@ -103,8 +104,10 @@ pelo GitHub Actions a partir dele.
 
 ## Privacidade
 
-Nada sai do seu computador além das consultas de preço ao Mateus Mais, da busca do CEP
-(AwesomeAPI) e da procura por atualizações no GitHub. Localização, produtos e histórico
+Nada sai do seu computador além das consultas ao Mateus Mais (preços, lojas e fotos dos
+produtos), da busca do CEP (AwesomeAPI) e da procura por atualizações no GitHub. A
+localização vai para o Mateus Mais quando você busca as lojas e, para conferir os códigos
+delas, no máximo uma vez por dia ou quando as lojas ou o CEP mudam. Localização, produtos e histórico
 ficam só no banco local.
 
 ## Compilar
