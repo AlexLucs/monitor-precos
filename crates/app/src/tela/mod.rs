@@ -603,8 +603,14 @@ impl App {
                                 .size(13.0),
                         )
                         .fill(tema::VERDE);
-                        if ui.add(b).clicked() {
-                            self.aba = Aba::Ajustes;
+                        if ui
+                            .add(b)
+                            .on_hover_text("abre a aba Sobre para atualizar")
+                            .clicked()
+                        {
+                            self.aba = Aba::Sobre;
+                            self.ger.perguntar_atualizacao = true;
+                            self.ger.erro_atualizacao = None;
                         }
                     }
                     ui.add_space(12.0);
@@ -653,13 +659,10 @@ impl App {
                         (Aba::Cadastro, "Cadastro"),
                         (Aba::Avisos, avisos.as_str()),
                         (Aba::Lojas, "Lojas"),
-                        (Aba::Ajustes, "Ajustes"),
                         (Aba::Estatisticas, "Estatísticas"),
+                        (Aba::Ajustes, "Ajustes"),
                         (Aba::Sobre, "Sobre"),
                     ] {
-                        if aba == Aba::Estatisticas && !self.est.ligada {
-                            continue;
-                        }
                         let ativo = self.aba == aba;
                         let t = RichText::new(nome).size(14.0).color(Color32::WHITE);
                         let t = if ativo { t.font(negrito(14.0)) } else { t };

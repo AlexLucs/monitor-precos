@@ -281,9 +281,97 @@ pub fn processar(
     decisao
 }
 
+/// Preco de uma loja numa checagem gravada: (loja, com estoque e ativa no site, preco na
+/// unidade de comparacao).
+pub type PrecoLoja<'a> = (&'a str, bool, Option<i64>);
+
+/// Menor preco so entre as lojas que continuam monitoradas (`ativa`), sem rede: usado
+/// quando uma loja e removida ou desmarcada. Loja sem estoque ou sem preco nao conta.
+pub fn menor_entre_ativas(precos: &[PrecoLoja], ativa: impl Fn(&str) -> bool) -> Option<i64> {
+    precos
+        .iter()
+        .filter(|(m, ok, _)| *ok && ativa(m))
+        .filter_map(|(_, _, p)| p.filter(|v| *v > 0))
+        .min()
+}
+
+/// A loja que dava o menor preço saiu do monitoramento? (nenhuma das lojas com o menor
+/// preco continua ativa)
+pub fn menor_saiu(precos: &[PrecoLoja], menor: i64, ativa: impl Fn(&str) -> bool) -> bool {
+    let donas: Vec<&str> = precos
+        .iter()
+        .filter(|(_, ok, p)| *ok && *p == Some(menor))
+        .map(|(m, _, _)| *m)
+        .collect();
+    !donas.is_empty() && !donas.iter().any(|m| ativa(m))
+}
+
+/// Estado do produto depois de tirar lojas do monitoramento: novo menor (sem gerar
+/// aviso na proxima checagem por causa disso) e sem as lojas que sairam.
+pub fn estado_sem_lojas(
+    e: &EstadoProduto,
+    novo_menor: Option<i64>,
+    ativa: impl Fn(&str) -> bool,
+) -> EstadoProduto {
+    let mut n = e.clone();
+    // sem preco nas lojas que ficaram: a proxima checagem decide (Some(None) quer dizer
+    // "avisado como sumido", que nao e o caso)
+    if let (Some(Some(_)), Some(v)) = (n.menor, novo_menor) {
+        n.menor = Some(Some(v));
+    }
+    n.precos.retain(|m, _| ativa(m));
+    if let Some(l) = &mut n.lojas {
+        l.retain(|m| ativa(m));
+    }
+    n
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn tirar_loja_recalcula_o_menor() {
+        let precos: Vec<PrecoLoja> = vec![
+            ("a", true, Some(900)),
+            ("b", true, Some(1000)),
+            ("c", false, Some(500)),
+            ("d", true, None),
+        ];
+        let sem_a = |m: &str| m != "a";
+        assert_eq!(menor_entre_ativas(&precos, |_| true), Some(900));
+        assert_eq!(menor_entre_ativas(&precos, sem_a), Some(1000));
+        assert_eq!(
+            menor_entre_ativas(&precos, |m| m == "c"),
+            None,
+            "sem estoque nao conta"
+        );
+        assert!(menor_saiu(&precos, 900, sem_a));
+        assert!(!menor_saiu(&precos, 900, |_| true));
+        assert!(!menor_saiu(&precos, 1000, sem_a));
+        // empate: outra loja com o mesmo preco continua
+        let empate: Vec<PrecoLoja> = vec![("a", true, Some(900)), ("b", true, Some(900))];
+        assert!(!menor_saiu(&empate, 900, sem_a));
+
+        let e = EstadoProduto {
+            menor: Some(Some(900)),
+            precos: [("a".to_string(), 900), ("b".to_string(), 1000)].into(),
+            lojas: Some(vec!["a".into(), "b".into()]),
+            ..EstadoProduto::default()
+        };
+        let n = estado_sem_lojas(&e, Some(1000), sem_a);
+        assert_eq!(n.menor, Some(Some(1000)));
+        assert_eq!(n.precos.len(), 1);
+        assert_eq!(n.lojas, Some(vec!["b".to_string()]));
+        // avisado como sumido continua assim
+        let sumido = EstadoProduto {
+            menor: Some(None),
+            ..EstadoProduto::default()
+        };
+        assert_eq!(estado_sem_lojas(&sumido, Some(5), sem_a).menor, Some(None));
+        // nenhuma loja que ficou tem preco: o menor antigo fica ate a proxima checagem
+        assert_eq!(estado_sem_lojas(&e, None, sem_a).menor, Some(Some(900)));
+    }
     use crate::hit::Hit;
     use crate::hit::testes::{camp_leve6, hit, hit_json};
     use crate::resumo::{Loja, PorLoja, resumir};

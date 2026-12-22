@@ -61,6 +61,8 @@ impl App {
             self.abrir_catalogo(ctx);
         }
         self.janela_catalogo(ctx, p);
+        self.janela_remover_loja(ctx, p);
+        let mut remover: Option<(String, String)> = None;
         ui.add_space(8.0);
         let n = self.ger.lojas.len();
         let mut mover: Option<(usize, usize)> = None;
@@ -79,9 +81,10 @@ impl App {
                 .column(Column::remainder().at_least(200.0).clip(true))
                 .column(Column::auto().at_least(90.0))
                 .column(Column::auto().at_least(110.0))
+                .column(Column::exact(28.0))
                 .column(Column::exact(crate::tela::FOLGA_BARRA))
                 .header(24.0, |mut h| {
-                    for t in ["Ordem", "Monitorar", "Loja", "Distância", "Situação", ""] {
+                    for t in ["Ordem", "Monitorar", "Loja", "Distância", "Situação", "", ""] {
                         h.col(|ui| {
                             ui.label(RichText::new(t).strong().color(p.fraco));
                         });
@@ -119,6 +122,15 @@ impl App {
                                     );
                                 }
                             });
+                            r.col(|ui| {
+                                if ui
+                                    .small_button(RichText::new("×").color(VERMELHO))
+                                    .on_hover_text("remover esta loja da lista")
+                                    .clicked()
+                                {
+                                    remover = Some((l.loja.market_id.clone(), l.loja.nome.clone()));
+                                }
+                            });
                             r.col(|_| {});
                         });
                     }
@@ -127,6 +139,9 @@ impl App {
                 ui.label(RichText::new("nenhuma loja ainda; busque pelo CEP").color(p.fraco));
             }
         });
+        if remover.is_some() {
+            self.ger.loja_remover = remover;
+        }
         if let Some((a, b)) = mover {
             self.ger.lojas.swap(a, b);
             mudou = true;
@@ -151,9 +166,11 @@ impl App {
                 lista.sort_by_key(|l| !l.loja.ativa);
                 let ids = self.ger.ids_api.clone();
                 self.ger.lojas_alteradas = false;
+                let agenda = self.agenda.tx.clone();
                 self.executar(ctx, move |b| {
                     b.salvar_lojas_api(&lista, &ids)?;
-                    Ok(format!("lojas salvas: {ativas} monitoradas"))
+                    let feito = format!("lojas salvas: {ativas} monitoradas");
+                    Ok(recalcular_e_checar(b, &agenda, feito))
                 });
             }
             if self.ger.lojas_alteradas && ui.button("Desfazer").clicked() {
@@ -351,4 +368,67 @@ impl App {
     }
 
     // ---------------------------------------------------------------- avisos
+}
+
+/// Depois de tirar lojas do monitoramento: recalcula na hora os produtos cujo menor preco
+/// vinha delas e pede a agenda para checar so esses. Devolve o texto do status.
+fn recalcular_e_checar(
+    b: &mut dados::Banco,
+    agenda: &std::sync::mpsc::Sender<crate::agenda::Pedido>,
+    feito: String,
+) -> String {
+    match b.recalcular_sem_lojas() {
+        Ok(v) if v.is_empty() => feito,
+        Ok(v) => {
+            let n = v.len();
+            let _ = agenda.send(crate::agenda::Pedido::Checar(v));
+            format!(
+                "{feito} · {n} {} recalculado{}",
+                if n == 1 { "produto" } else { "produtos" },
+                if n == 1 { "" } else { "s" }
+            )
+        }
+        Err(e) => format!("{feito} · não foi possível recalcular os produtos: {e}"),
+    }
+}
+
+impl App {
+    /// Confirma e tira a loja da lista (o historico fica).
+    pub(in crate::tela) fn janela_remover_loja(&mut self, ctx: &egui::Context, p: &Paleta) {
+        let Some((id, nome)) = self.ger.loja_remover.clone() else {
+            return;
+        };
+        let (mut ok, mut fechar) = (false, false);
+        let r = egui::Modal::new(egui::Id::unique("remover_loja")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new(format!("Remover a loja {nome} da lista?")).font(negrito(18.0)));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "O histórico de preços dela fica guardado. Se ela aparecer de novo na busca \
+                     pelo CEP, volta desmarcada.",
+                )
+                .color(p.fraco),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ok = ui
+                    .button(RichText::new("Remover").color(VERMELHO))
+                    .clicked();
+                fechar = ui.button("Cancelar").clicked();
+            });
+        });
+        if ok {
+            self.ger.loja_remover = None;
+            self.ger.lojas.retain(|l| l.loja.market_id != id);
+            self.ger.lojas_db.retain(|l| l.loja.market_id != id);
+            let agenda = self.agenda.tx.clone();
+            self.executar(ctx, move |b| {
+                b.remover_loja(&id)?;
+                Ok(recalcular_e_checar(b, &agenda, format!("{nome} removida")))
+            });
+        } else if fechar || r.should_close() {
+            self.ger.loja_remover = None;
+        }
+    }
 }

@@ -66,6 +66,11 @@ jobs:
         run: |
           ANTERIOR=$(git tag --list 'v*' --sort=-v:refname | grep -vx "v$VERSAO" | head -1 || true)
           {
+            # texto da versao escrito a mao (novidades/X.Y.Z.md), se existir
+            if [ -f "novidades/$VERSAO.md" ]; then
+              cat "novidades/$VERSAO.md"
+              echo
+            fi
             echo "## Mudanças"
             echo
             if [ -n "$ANTERIOR" ]; then

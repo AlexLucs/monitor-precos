@@ -1,5 +1,4 @@
-//! Aba Estatisticas: numeros de uso e de funcionamento. Ligada nos Ajustes; sempre
-//! comeca desligada (nao e gravada).
+//! Aba Estatisticas: numeros de uso e de funcionamento. Se atualiza so enquanto esta aberta.
 
 use std::time::{Duration, Instant};
 
@@ -22,7 +21,6 @@ const ATUALIZAR: Duration = Duration::from_secs(30);
 /// Estado da aba (fica no App).
 #[derive(Default)]
 pub struct EstadoEst {
-    pub ligada: bool,
     /// Dias do periodo (0 = ainda nao escolhido, vale o padrao).
     pub dias: i64,
     /// Dia clicado no grafico: os cartoes mostram so ele.

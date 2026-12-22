@@ -116,6 +116,8 @@ pub(in crate::tela) struct SomNovo {
 #[derive(Default)]
 pub struct Gerenciar {
     som_novo: Option<SomNovo>,
+    /// Loja a remover (id, nome), esperando a confirmacao.
+    loja_remover: Option<(String, String)>,
     /// Som a remover (nome, arquivo), esperando a confirmacao.
     som_apagar: Option<(String, std::path::PathBuf)>,
     produtos: Vec<ProdutoGerenciar>,
@@ -155,6 +157,10 @@ pub struct Gerenciar {
     mudou_em: f64,
     msg_em: Option<f64>,
     pub novidade: Option<Novidade>,
+    /// Janela "Atualizar para a versao x?" aberta (clique no aviso de versao nova).
+    pub perguntar_atualizacao: bool,
+    /// Erro da ultima tentativa de atualizar, mostrado na janela.
+    pub erro_atualizacao: Option<String>,
     procurando: bool,
     atualizando: bool,
     procurar_auto: bool,
@@ -472,7 +478,7 @@ impl App {
                             let r = crate::sistema::notificar(
                                 "Atualização disponível",
                                 &format!(
-                                    "Monitor de Preços {} — abra Ajustes para atualizar",
+                                    "Monitor de Preços {} — abra a aba Sobre para atualizar",
                                     n.versao
                                 ),
                                 || {},
@@ -496,7 +502,10 @@ impl App {
                 g.atualizando = false;
                 match r {
                     Ok(()) => std::process::exit(0),
-                    Err(e) => g.msg = Some(Err(format!("atualização falhou: {e}"))),
+                    Err(e) => {
+                        g.erro_atualizacao = Some(e.clone());
+                        g.msg = Some(Err(format!("atualização falhou: {e}")));
+                    }
                 }
             }
             MsgG::Feito(r) => {
