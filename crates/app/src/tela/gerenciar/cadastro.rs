@@ -225,29 +225,46 @@ impl App {
         ui.add_space(4.0);
         let n = self.ger.produtos.len();
         let mut acao: Option<(usize, Acao)> = None;
-        egui::ScrollArea::vertical()
-            .id_salt("lista_cad")
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                egui::Grid::new("grade_cad")
-                    .striped(true)
-                    .spacing([14.0, 6.0])
-                    .show(ui, |ui| {
-                        for h in [
-                            "Ordem",
-                            "Ativo",
-                            "Produto",
-                            "Medida",
-                            "Alvo",
-                            "Intervalo",
-                            "Checagens",
-                            "",
-                        ] {
-                            ui.label(RichText::new(h).strong().color(p.fraco));
-                        }
-                        ui.end_row();
-                        for (i, g) in self.ger.produtos.iter().enumerate() {
-                            ui.horizontal(|ui| {
+        // largura toda, barra de rolagem no extremo direito (como na aba Lojas)
+        crate::tela::ate_a_borda(ui, 0.0, |ui| {
+            use egui_extras::{Column, TableBuilder};
+            let altura = ui.available_height();
+            TableBuilder::new(ui)
+                .id_salt("grade_cad")
+                .striped(true)
+                .max_scroll_height(altura)
+                .min_scrolled_height(0.0)
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .column(Column::auto().at_least(80.0))
+                .column(Column::auto().at_least(50.0))
+                .column(Column::remainder().at_least(200.0).clip(true))
+                .column(Column::auto().at_least(90.0))
+                .column(Column::auto().at_least(90.0))
+                .column(Column::auto().at_least(90.0))
+                .column(Column::auto().at_least(90.0))
+                .column(Column::auto().at_least(170.0))
+                .column(Column::exact(crate::tela::FOLGA_BARRA))
+                .header(24.0, |mut h| {
+                    for t in [
+                        "Ordem",
+                        "Ativo",
+                        "Produto",
+                        "Medida",
+                        "Alvo",
+                        "Intervalo",
+                        "Checagens",
+                        "",
+                        "",
+                    ] {
+                        h.col(|ui| {
+                            ui.label(RichText::new(t).strong().color(p.fraco));
+                        });
+                    }
+                })
+                .body(|mut corpo| {
+                    for (i, g) in self.ger.produtos.iter().enumerate() {
+                        corpo.row(32.0, |mut r| {
+                            r.col(|ui| {
                                 if ui
                                     .add_enabled(i > 0, egui::Button::new("▲").small())
                                     .on_hover_text("subir")
@@ -263,45 +280,52 @@ impl App {
                                     acao = Some((i, Acao::Descer));
                                 }
                             });
-                            let mut ativo = g.produto.ativo;
-                            if ui
-                                .checkbox(&mut ativo, "")
-                                .on_hover_text("desmarque para pausar")
-                                .changed()
-                            {
-                                acao = Some((i, Acao::Ativar));
-                            }
+                            r.col(|ui| {
+                                let mut ativo = g.produto.ativo;
+                                if ui
+                                    .checkbox(&mut ativo, "")
+                                    .on_hover_text("desmarque para pausar")
+                                    .changed()
+                                {
+                                    acao = Some((i, Acao::Ativar));
+                                }
+                            });
                             let cor = if g.produto.ativo { p.texto } else { p.fraco };
-                            ui.label(RichText::new(&g.produto.nome).color(cor));
-                            ui.label(
-                                RichText::new(
+                            r.col(|ui| {
+                                ui.label(RichText::new(&g.produto.nome).color(cor));
+                            });
+                            let fraco = |ui: &mut egui::Ui, t: String| {
+                                ui.label(RichText::new(t).color(p.fraco));
+                            };
+                            r.col(|ui| {
+                                fraco(
+                                    ui,
                                     g.produto
                                         .medida
                                         .as_ref()
                                         .map(texto_medida)
                                         .unwrap_or("—".into()),
                                 )
-                                .color(p.fraco),
-                            );
-                            ui.label(
-                                RichText::new(
+                            });
+                            r.col(|ui| {
+                                fraco(
+                                    ui,
                                     g.produto
                                         .alvo
                                         .map(|a| format!("R$ {}", reais(a)))
                                         .unwrap_or("—".into()),
                                 )
-                                .color(p.fraco),
-                            );
-                            ui.label(
-                                RichText::new(
+                            });
+                            r.col(|ui| {
+                                fraco(
+                                    ui,
                                     g.intervalo_min
                                         .map(texto_intervalo)
                                         .unwrap_or("geral".into()),
                                 )
-                                .color(p.fraco),
-                            );
-                            ui.label(RichText::new(g.checagens.to_string()).color(p.fraco));
-                            ui.horizontal(|ui| {
+                            });
+                            r.col(|ui| fraco(ui, g.checagens.to_string()));
+                            r.col(|ui| {
                                 if ui.button("Editar").clicked() {
                                     acao = Some((i, Acao::Editar));
                                 }
@@ -312,13 +336,14 @@ impl App {
                                     acao = Some((i, Acao::Remover));
                                 }
                             });
-                            ui.end_row();
-                        }
-                    });
-                if n == 0 {
-                    ui.label(RichText::new("nenhum produto ainda").color(p.fraco));
-                }
-            });
+                            r.col(|_| {});
+                        });
+                    }
+                });
+            if n == 0 {
+                ui.label(RichText::new("nenhum produto ainda").color(p.fraco));
+            }
+        });
         acao
     }
 

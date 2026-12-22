@@ -81,7 +81,7 @@ impl App {
                 .column(Column::remainder().at_least(200.0).clip(true))
                 .column(Column::auto().at_least(90.0))
                 .column(Column::auto().at_least(110.0))
-                .column(Column::exact(28.0))
+                .column(Column::exact(36.0))
                 .column(Column::exact(crate::tela::FOLGA_BARRA))
                 .header(24.0, |mut h| {
                     for t in ["Ordem", "Monitorar", "Loja", "Distância", "Situação", "", ""] {
