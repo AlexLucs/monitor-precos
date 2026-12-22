@@ -19,14 +19,13 @@ use super::formulario::{
 use super::tema::{AZUL, Paleta, Tema, VERDE, VERMELHO, negrito};
 use super::{Aba, App, Msg};
 
-/// Chaves dos ajustes na tabela meta.
 /// Largura da primeira coluna dos Ajustes (as duas grades alinham).
 const COL_AJUSTES: f32 = 200.0;
 
+/// Chaves dos ajustes na tabela meta.
 pub const META_TEMA: &str = "tema";
 pub const META_CEP: &str = "cep";
-pub const META_INTERVALO: &str = "intervalo_geral_min";
-pub const META_AVISO: &str = "intervalo_avisos_min";
+pub use crate::agenda::{META_AVISO, META_INTERVALO};
 pub const META_FECHAR: &str = "fechar_para_bandeja";
 pub const META_AVISOS_LIGADOS: &str = crate::agenda::META_AVISOS_LIGADOS;
 /// Marca que o "iniciar com o Windows" padrao (ligado) ja foi aplicado uma vez.
@@ -67,6 +66,8 @@ pub enum MsgG {
     Atualizacao(Result<Option<Novidade>, String>, bool),
     /// Download/troca terminou: Ok = sair para a versao nova abrir.
     Aplicada(Result<(), String>),
+    /// Copia do som escolhido (origem, onde ficou).
+    SomCopiado(std::path::PathBuf, Result<std::path::PathBuf, String>),
 }
 
 /// Formulario de produto (novo, vindo de um candidato, ou edicao).
@@ -109,6 +110,7 @@ pub(in crate::tela) struct SomNovo {
     origem: std::path::PathBuf,
     nome: String,
     erro: Option<String>,
+    copiando: bool,
 }
 
 #[derive(Default)]
@@ -158,7 +160,6 @@ pub struct Gerenciar {
     procurar_auto: bool,
     procura_iniciada: bool,
     avisos_ligados: bool,
-    inicia_windows: bool,
     // operacoes
     gravando: bool,
     msg: Option<Result<String, String>>,
@@ -342,7 +343,8 @@ impl App {
         });
     }
 
-    pub(super) fn receber_ger(&mut self, ctx: &egui::Context, m: MsgG) {
+    /// Devolve true se a vitrine e estas abas precisam ser lidas de novo do banco.
+    pub(super) fn receber_ger(&mut self, ctx: &egui::Context, m: MsgG) -> bool {
         let g = &mut self.ger;
         match m {
             MsgG::Dados(Ok(d)) => {
@@ -379,7 +381,6 @@ impl App {
                             }
                         });
                     }
-                    self.ger.inicia_windows = crate::sistema::inicia_com_windows();
                 }
                 if !self.ger.procura_iniciada {
                     self.ger.procura_iniciada = true;
@@ -468,7 +469,7 @@ impl App {
                         // avisa no Windows uma vez por versao nova
                         let avisar = g.novidade.as_ref().map(|a| &a.versao) != Some(&n.versao);
                         if avisar && !pedida {
-                            crate::sistema::notificar(
+                            let r = crate::sistema::notificar(
                                 "Atualização disponível",
                                 &format!(
                                     "Monitor de Preços {} — abra Ajustes para atualizar",
@@ -476,6 +477,9 @@ impl App {
                                 ),
                                 || {},
                             );
+                            if let Err(e) = r {
+                                crate::registro::erro(&format!("notificação do Windows: {e}"));
+                            }
                         }
                         g.novidade = Some(n);
                     }
@@ -504,11 +508,29 @@ impl App {
                         g.msg_em = None;
                     }
                 }
-                self.carregar(ctx);
-                self.carregar_ger(ctx);
                 self.acordar_agenda();
+                return true;
+            }
+            MsgG::SomCopiado(origem, r) => {
+                // a janela pode ter sido fechada (ou trocada de som) no meio da copia
+                let aberta = g.som_novo.as_mut().filter(|s| s.origem == origem);
+                match (r, aberta) {
+                    (Ok(destino), aberta) => {
+                        if aberta.is_some() {
+                            g.som_novo = None;
+                            self.gravar_som(ctx, crate::som::Som::Arquivo(destino));
+                        }
+                        self.disco.reler();
+                    }
+                    (Err(e), Some(s)) => {
+                        s.copiando = false;
+                        s.erro = Some(e);
+                    }
+                    (Err(e), None) => crate::registro::erro(&format!("copiar som: {e}")),
+                }
             }
         }
+        false
     }
 
     /// Aviso de "salvo" ou erro: icone no canto inferior direito da janela.

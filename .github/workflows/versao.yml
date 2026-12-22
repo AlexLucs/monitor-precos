@@ -11,14 +11,16 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 defaults:
   run:
     shell: bash
 
+# Dois trabalhos: o que baixa dependencias e compila so le o repositorio; o que cria a
+# Release tem permissao de escrita e nao roda nenhum codigo de terceiros.
 jobs:
-  publicar:
+  gerar:
     runs-on: windows-2025
     env:
       CARGO_TERM_COLOR: always
@@ -27,6 +29,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0 # historico e tags para o changelog
+          persist-credentials: false
 
       - name: Confere o número
         run: |
@@ -38,14 +41,17 @@ jobs:
           rustup default stable
 
       - name: Versão no Cargo.toml
-        run: sed -i -E "0,/^version = \".*\"/s//version = \"$VERSAO\"/" Cargo.toml
+        run: |
+          sed -i -E "0,/^version = \".*\"/s//version = \"$VERSAO\"/" Cargo.toml
+          # so os pacotes do projeto mudam no Cargo.lock; as dependencias ficam como estao
+          cargo update --workspace
 
-      - run: cargo test --workspace
-      - run: cargo build --release -p app
+      - run: cargo test --workspace --locked
+      - run: cargo build --release -p app --locked
 
       - name: Instalador
         run: |
-          choco install innosetup -y --no-progress
+          choco install innosetup --version=6.7.1 --allow-downgrade -y --no-progress
           ./target/release/monitor-precos.exe --gravar-icone target/monitor-precos.ico
           "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" //DVersao=$VERSAO instalador/monitor-precos.iss
           cp target/release/monitor-precos.exe "instalador/saida/monitor-precos-$VERSAO-portatil.exe"
@@ -96,9 +102,37 @@ jobs:
           } > notas.md
           cat notas.md
 
+      - name: Junta os arquivos da Release
+        run: |
+          mkdir release
+          cp instalador/saida/*.exe instalador/saida/SHA256SUMS.txt notas.md release/
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publicar:
+    needs: gerar
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSAO: ${{ inputs.versao }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+
+      - name: Confere os arquivos
+        run: sha256sum --check SHA256SUMS.txt
+
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "v$VERSAO" instalador/saida/*.exe instalador/saida/SHA256SUMS.txt \
+          gh release create "v$VERSAO" ./*.exe SHA256SUMS.txt \
             --target "$GITHUB_SHA" --title "Monitor de Preços $VERSAO" --notes-file notas.md

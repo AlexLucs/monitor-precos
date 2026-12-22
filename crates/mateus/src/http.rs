@@ -41,7 +41,17 @@ fn erro(texto: impl Into<String>, inicio: Instant) -> Resposta {
 
 impl Cliente {
     pub fn novo(base: &str) -> Cliente {
+        Cliente::com(base, false)
+    }
+
+    /// So aceita https, inclusive nos redirecionamentos (downloads da atualizacao).
+    pub fn so_https() -> Cliente {
+        Cliente::com("", true)
+    }
+
+    fn com(base: &str, so_https: bool) -> Cliente {
         let config = ureq::Agent::config_builder()
+            .https_only(so_https)
             .http_status_as_error(false)
             .timeout_connect(Some(TIMEOUT_CONEXAO))
             .timeout_per_read(Some(TIMEOUT_OCIOSO))

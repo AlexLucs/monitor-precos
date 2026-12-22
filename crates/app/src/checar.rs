@@ -24,7 +24,7 @@ use mateus::lojas::Local;
 pub struct Opcoes {
     /// Modo so leitura com os arquivos do Python; None = banco.
     pub config: Option<PathBuf>,
-    /// Banco (padrao: dados\\monitor-precos.db ao lado do .exe).
+    /// Banco (None = o da pasta dos dados, ver `banco::caminho_padrao`).
     pub banco: Option<PathBuf>,
     pub estado: Option<PathBuf>,
     pub local: Option<PathBuf>,
@@ -122,6 +122,8 @@ pub(crate) struct Entrada {
     pub(crate) cfg: Config,
     pub(crate) estado: Estado,
     pub(crate) local: Option<Local>,
+    /// Pedir de novo os codigos das lojas (external_code) a API.
+    pub(crate) renovar_ext: bool,
     pub(crate) avisos: Vec<String>,
 }
 
@@ -149,6 +151,7 @@ pub fn checar(op: &Opcoes) -> Result<Relatorio, String> {
                 Entrada {
                     cfg,
                     estado,
+                    renovar_ext: local.is_some(),
                     local,
                     avisos,
                 },
@@ -169,6 +172,7 @@ pub(crate) fn calcular(
         cfg,
         estado,
         local,
+        renovar_ext,
         mut avisos,
     } = entrada;
     let lojas: Vec<Loja> = cfg
@@ -221,6 +225,8 @@ pub(crate) fn calcular(
             let cliente = Cliente::novo(API_BASE);
             let prazo = Instant::now() + PRAZO_REDE;
             match &local {
+                // codigos pedidos ha menos de um dia: valem os guardados
+                Some(_) if !renovar_ext => {}
                 Some(local) => match lojas_ext(&cliente, local, &ids, prazo) {
                     Some(e) => ext = e,
                     None => avisos.push(
@@ -305,14 +311,6 @@ fn reais_ou_traco(c: Option<i64>) -> String {
     c.map(reais).unwrap_or_else(|| "-".to_string())
 }
 
-fn sigla(u: Unidade) -> &'static str {
-    match u {
-        Unidade::L => "L",
-        Unidade::Kg => "kg",
-        Unidade::Un => "un",
-    }
-}
-
 fn ajustar(s: &str, n: usize) -> String {
     let corte: String = s.chars().take(n).collect();
     let falta = n.saturating_sub(corte.chars().count());
@@ -326,7 +324,7 @@ fn numero_curto(v: f64) -> String {
 
 /// Tabela de precos por loja, como a do --diagnostico.
 fn tabela(r: &Resumo) -> Vec<String> {
-    let un = r.medida.map(|m| sigla(m.unidade)).unwrap_or("un");
+    let un = r.medida.map(|m| m.unidade.sigla()).unwrap_or("un");
     let mut out = vec![format!(
         "    {} {:>8} {:>8} {:>9} {:>7}",
         ajustar("loja", 52),
@@ -359,7 +357,7 @@ fn tabela(r: &Resumo) -> Vec<String> {
             };
             let med = l
                 .medida
-                .map(|m| format!("{} {}", numero_curto(m.valor), sigla(m.unidade)))
+                .map(|m| format!("{} {}", numero_curto(m.valor), m.unidade.sigla()))
                 .unwrap_or("-".into());
             out.push(format!(
                 "    {nome} {:>8} {:>8} {:>9} {:>7}  ({med}){fim}",
@@ -426,7 +424,7 @@ pub fn em_texto(r: &Relatorio) -> String {
         let sufixo = p
             .resumo
             .por_unidade
-            .map(|u| format!("/{}", sigla(u)))
+            .map(|u| format!("/{}", u.sigla()))
             .unwrap_or_default();
         o.push(format!(
             "    menor: R$ {}{} | último avisado: {} | link: {}",
@@ -494,7 +492,7 @@ pub fn em_json(r: &Relatorio) -> Value {
                 .collect();
             json!({
                 "nome": p.nome, "barcode": p.barcode, "menor": p.resumo.menor,
-                "por_unidade": p.resumo.por_unidade.map(sigla), "anterior": p.anterior,
+                "por_unidade": p.resumo.por_unidade.map(Unidade::sigla), "anterior": p.anterior,
                 "mais_baratas": p.resumo.mais_baratas.iter().map(|&i| &p.resumo.linhas[i].nome).collect::<Vec<_>>(),
                 "link": p.resumo.link, "motivo": chave_motivo(p.decisao.motivo),
                 "avisos": p.decisao.avisos.iter().map(aviso_json).collect::<Vec<_>>(),

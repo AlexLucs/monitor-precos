@@ -69,12 +69,7 @@ const ESPERA_SEM_REDE: i64 = 5 * 60;
 /// Deslocamento fixo do produto dentro do intervalo (FNV-1a do codigo de barras), para
 /// espalhar as checagens de forma previsivel.
 pub fn deslocamento(barcode: &str, intervalo_s: i64) -> i64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in barcode.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    (h % intervalo_s.max(1) as u64) as i64
+    (nucleo::valores::fnv1a(barcode) % intervalo_s.max(1) as u64) as i64
 }
 
 /// Proximo horario (unix, s) do produto: o primeiro horario da sua grade
@@ -321,6 +316,8 @@ pub enum Evento {
     Checando(bool),
     /// Resultado de uma checagem (para a linha de status).
     Checagem(Result<ResumoChecagem, String>),
+    /// Texto para a linha de status: nada a checar ou falha da agenda.
+    Recado(String),
     /// Proxima checagem prevista (unix) e avisos nao lidos.
     Situacao {
         proxima: Option<i64>,
@@ -338,7 +335,7 @@ impl Agenda {
     pub fn iniciar(
         banco: PathBuf,
         ao_evento: impl Fn(Evento) + Send + 'static,
-        notificar: impl Fn(&str, &str) + Send + 'static,
+        notificar: impl Fn(&str, &str) -> Result<(), String> + Send + 'static,
     ) -> Agenda {
         let (tx, rx) = channel();
         std::thread::spawn(move || rodar(banco, rx, ao_evento, notificar));
@@ -349,17 +346,23 @@ impl Agenda {
 struct Estado {
     espera_ate: i64,
     ultimo_aviso: i64,
+    /// Ja avisou na tela que nao ha loja ativa.
+    sem_loja: bool,
 }
+
+const SEM_LOJA: &str = "nenhuma loja ativa: escolha as lojas na aba Lojas";
+const SEM_PRODUTO: &str = "nenhum produto ativo para checar";
 
 fn rodar(
     banco: PathBuf,
     rx: Receiver<Pedido>,
     ao_evento: impl Fn(Evento),
-    notificar: impl Fn(&str, &str),
+    notificar: impl Fn(&str, &str) -> Result<(), String>,
 ) {
     let mut e = Estado {
         espera_ate: 0,
         ultimo_aviso: 0,
+        sem_loja: false,
     };
     // avisos de antes da agenda existir (importados, fases 3 e 4) nao viram notificacao
     if let Ok(mut b) = Banco::abrir(&banco)
@@ -371,8 +374,32 @@ fn rodar(
         crate::registro::erro(&format!("preparar avisos: {e}"));
     }
     let mut tudo = false;
+    let mut ultimo_erro: Option<String> = None;
     loop {
-        let _ = rodada(&banco, &mut e, tudo, &ao_evento, &notificar);
+        // um panico (defeito do app) nao pode acabar com o monitoramento: vira erro na
+        // tela e a proxima rodada tenta de novo (o detalhe vai para o falha.txt)
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rodada(&banco, &mut e, tudo, &ao_evento, &notificar)
+        }))
+        .unwrap_or_else(|_| Err("falha interna; veja o arquivo falha.txt".into()));
+        match r {
+            Ok(()) => ultimo_erro = None,
+            Err(m) => {
+                // a mesma falha a cada 30 s vai uma vez so para o log
+                let nova = ultimo_erro.as_ref() != Some(&m);
+                if nova {
+                    crate::registro::erro(&format!("agenda: {m}"));
+                }
+                if nova || tudo {
+                    ao_evento(Evento::Recado(format!("a checagem falhou: {m}")));
+                }
+                ultimo_erro = Some(m);
+            }
+        }
+        if tudo {
+            // libera o botao "Checar agora" em qualquer caso
+            ao_evento(Evento::Checando(false));
+        }
         tudo = false;
         match rx.recv_timeout(PASSO) {
             Ok(Pedido::ChecarTudo) => tudo = true,
@@ -394,7 +421,7 @@ fn rodada(
     e: &mut Estado,
     tudo: bool,
     ao_evento: &impl Fn(Evento),
-    notificar: &impl Fn(&str, &str),
+    notificar: &impl Fn(&str, &str) -> Result<(), String>,
 ) -> Result<(), String> {
     let b = Banco::abrir(banco)?;
     let geral = num_meta(&b, META_INTERVALO, INTERVALO_PADRAO);
@@ -411,7 +438,17 @@ fn rodada(
             .collect())
     };
     let agora = agora_unix();
-    let alvo: Vec<String> = if tudo {
+    let tem_loja = b.lojas()?.iter().any(|l| l.ativa);
+    if tudo && itens.is_empty() {
+        ao_evento(Evento::Recado(SEM_PRODUTO.into()));
+    } else if !tem_loja && !itens.is_empty() && (tudo || !e.sem_loja) {
+        ao_evento(Evento::Recado(SEM_LOJA.into()));
+    }
+    e.sem_loja = !tem_loja && !itens.is_empty();
+    let alvo: Vec<String> = if !tem_loja {
+        // sem loja nao ha o que perguntar: nada de pedido nem de checagem vazia no banco
+        Vec::new()
+    } else if tudo {
         itens.iter().map(|(bc, _)| bc.clone()).collect()
     } else if agora >= e.espera_ate {
         vencidos(&itens, geral, &ultimas(&b)?, agora)
@@ -497,14 +534,21 @@ fn rodada(
                 && agora >= pausa_gravada(&b)
                 && let Some((t, c)) = resumo_notificacao(&pend)
             {
-                notificar(&t, &c);
+                // o aviso continua na aba Avisos mesmo se o Windows recusar a notificacao
+                if let Err(m) = notificar(&t, &c) {
+                    crate::registro::erro(&format!("notificação do Windows: {m}"));
+                }
                 e.ultimo_aviso = agora;
             }
             let ids: Vec<i64> = pend.iter().map(|a| a.id).collect();
             b.marcar_notificados(Some(&ids))?;
         }
     }
-    let proxima = proxima_vez(&itens, geral, &ultimas(&b)?, agora);
+    let proxima = if tem_loja {
+        proxima_vez(&itens, geral, &ultimas(&b)?, agora)
+    } else {
+        None
+    };
     ao_evento(Evento::Situacao {
         proxima: proxima.map(|p| p.max(e.espera_ate)),
         nao_lidos: b.nao_lidos()?,
@@ -631,5 +675,104 @@ mod testes {
         let (t, c) = resumo_notificacao(&v).expect("resumo");
         assert_eq!(t, "6 produtos com novidade");
         assert_eq!(c, "P5: x\nP4: x\nP3: x\ne mais 3");
+    }
+
+    /// Roda "Checar agora" uma vez e devolve os eventos ate a agenda parar.
+    fn eventos_de_checar_agora(preparar: impl FnOnce(&mut Banco)) -> (PathBuf, Vec<String>) {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let arq = std::env::temp_dir()
+            .join(format!("mp-agenda-{}-{n}", std::process::id()))
+            .join("m.db");
+        preparar(&mut Banco::abrir(&arq).unwrap());
+        let (tx, rx) = channel();
+        let eventos = std::cell::RefCell::new(Vec::new());
+        tx.send(Pedido::ChecarTudo).unwrap();
+        drop(tx);
+        rodar(
+            arq.clone(),
+            rx,
+            |e| {
+                eventos.borrow_mut().push(match e {
+                    Evento::Checando(b) => format!("checando {b}"),
+                    Evento::Checagem(_) => "checagem".into(),
+                    Evento::Recado(t) => t,
+                    Evento::Situacao { proxima, .. } => format!("proxima {}", proxima.is_some()),
+                })
+            },
+            |_, _| Ok(()),
+        );
+        (arq, eventos.into_inner())
+    }
+
+    #[test]
+    fn checar_agora_sem_produto_libera_o_botao() {
+        let (arq, ev) = eventos_de_checar_agora(|_| {});
+        assert_eq!(
+            ev,
+            [
+                "proxima false",
+                SEM_PRODUTO,
+                "proxima false",
+                "checando false"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(arq.parent().unwrap());
+    }
+
+    #[test]
+    fn sem_loja_ativa_avisa_e_nao_grava_checagem() {
+        let (arq, ev) = eventos_de_checar_agora(|b| {
+            b.adicionar_produto(
+                &dados::ProdutoDb {
+                    barcode: "111".into(),
+                    nome: "X".into(),
+                    medida: None,
+                    alvo: None,
+                    ativo: true,
+                },
+                None,
+            )
+            .unwrap();
+        });
+        assert_eq!(
+            ev,
+            [
+                SEM_LOJA,
+                "proxima false",
+                SEM_LOJA,
+                "proxima false",
+                "checando false"
+            ]
+        );
+        let b = Banco::abrir(&arq).unwrap();
+        assert_eq!(b.contar("checagens").unwrap(), 0);
+        let _ = std::fs::remove_dir_all(arq.parent().unwrap());
+    }
+
+    #[test]
+    fn banco_com_erro_aparece_na_tela_e_libera_o_botao() {
+        // a "pasta" do banco e um arquivo: nao abre
+        let arq = std::env::temp_dir().join(format!("mp-agenda-ruim-{}", std::process::id()));
+        std::fs::write(&arq, b"x").unwrap();
+        let (tx, rx) = channel();
+        tx.send(Pedido::ChecarTudo).unwrap();
+        drop(tx);
+        let n = std::cell::RefCell::new((0, false));
+        rodar(
+            arq.join("m.db"),
+            rx,
+            |e| match e {
+                Evento::Recado(t) => {
+                    assert!(t.starts_with("a checagem falhou: "), "{t}");
+                    n.borrow_mut().0 += 1;
+                }
+                Evento::Checando(false) => n.borrow_mut().1 = true,
+                _ => {}
+            },
+            |_, _| Ok(()),
+        );
+        assert_eq!(*n.borrow(), (2, true));
+        let _ = std::fs::remove_file(&arq);
     }
 }

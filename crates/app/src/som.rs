@@ -182,9 +182,11 @@ fn tocar_arquivo(p: &std::path::Path) -> Result<(), String> {
     let arq = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
     let saida = rodio::DeviceSinkBuilder::open_default_sink()
         .map_err(|e| format!("saída de áudio: {e}"))?;
-    let tocador = rodio::play(saida.mixer(), std::io::BufReader::new(arq))
-        .map_err(|e| format!("{}: {e}", p.display()))?;
+    let som = rodio::Decoder::try_from(arq).map_err(|e| format!("{}: {e}", p.display()))?;
+    // o volume entra antes do som: rodio::play comecaria no maximo
+    let tocador = rodio::Player::connect_new(saida.mixer());
     tocador.set_volume(volume() as f32 / 100.0);
+    tocador.append(som);
     tocador.sleep_until_end();
     Ok(())
 }

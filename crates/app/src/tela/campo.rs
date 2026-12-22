@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, text::CCursor, text::CCursorRange};
 
-use super::formulario::limpar_colado;
+use super::formulario::{LIMITE_CAMPO, limpar_colado};
 
 /// Limpa todo texto colado neste quadro (Ctrl+V, Shift+Insert) antes de chegar ao campo.
 pub fn limpar_colagens(ctx: &egui::Context) {
@@ -48,6 +48,18 @@ fn por_cursor(ctx: &egui::Context, id: egui::Id, i: usize) {
             .set_char_range(Some(CCursorRange::one(CCursor::new(i))));
         s.store(ctx, id);
     }
+}
+
+/// Campo de uma linha com limite de tamanho e menu do botao direito.
+pub fn linha(ui: &mut egui::Ui, texto: &mut String, dica: &str, largura: f32) -> egui::Response {
+    let r = ui.add(
+        egui::TextEdit::singleline(texto)
+            .hint_text(dica)
+            .char_limit(LIMITE_CAMPO)
+            .desired_width(largura),
+    );
+    menu(&r, texto, LIMITE_CAMPO);
+    r
 }
 
 /// Menu do botao direito de um campo de texto.

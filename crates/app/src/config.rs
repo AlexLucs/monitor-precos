@@ -254,6 +254,8 @@ fn estado_produto(v: &Value) -> EstadoProduto {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         espera: v.get("espera").and_then(Value::as_u64).unwrap_or(0) as u32,
+        // o Python nao guarda a base de comparacao
+        base: None,
     }
 }
 

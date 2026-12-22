@@ -106,4 +106,17 @@ ALTER TABLE lojas ADD COLUMN disponivel INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE lojas ADD COLUMN distancia REAL;
 CREATE INDEX avisos_lido ON avisos (lido, id);
 "#,
+    // 3 (0.5.3): ultima checagem com resultado de cada produto (evita percorrer o historico),
+    // base de comparacao dos precos e indices para o periodo e para apagar checagens
+    r#"
+ALTER TABLE produtos ADD COLUMN ultima_checagem INTEGER;
+ALTER TABLE resultados ADD COLUMN base TEXT;
+ALTER TABLE estado_produto ADD COLUMN base TEXT;
+CREATE INDEX checagens_inicio ON checagens (inicio);
+CREATE INDEX avisos_checagem ON avisos (checagem);
+UPDATE produtos SET ultima_checagem = (
+    SELECT c.id FROM resultados r JOIN checagens c ON c.id = r.checagem
+    WHERE r.barcode = produtos.barcode AND r.motivo != 'sem_dados'
+    ORDER BY c.inicio DESC, c.id DESC LIMIT 1);
+"#,
 ];

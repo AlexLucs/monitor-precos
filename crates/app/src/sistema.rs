@@ -129,6 +129,38 @@ mod win {
         }
     }
 
+    /// O app esta aberto em outro processo? (so consulta o mutex, nao cria)
+    pub fn app_aberto() -> bool {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::OpenMutexW;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        let nome = largo(&format!("Local\\{}", super::AUMID));
+        // SAFETY: nome termina em zero e vive durante a chamada; o handle e fechado aqui
+        unsafe {
+            let h = OpenMutexW(SYNCHRONIZE, 0, nome.as_ptr());
+            if h.is_null() {
+                return false;
+            }
+            CloseHandle(h);
+            true
+        }
+    }
+
+    /// Caixa de mensagem de erro (para quando a janela do app nao existe).
+    pub fn mensagem(titulo: &str, texto: &str) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        let (t, m) = (largo(titulo), largo(texto));
+        // SAFETY: textos terminados em zero, validos durante a chamada; sem janela dona
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                m.as_ptr(),
+                t.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+
     pub fn janela(cc: &eframe::CreationContext<'_>) -> Janela {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         match cc.window_handle().map(|h| h.as_raw()) {
@@ -154,6 +186,13 @@ mod win {
         }
     }
 
+    /// A janela esta a mostra? (false = escondida na bandeja)
+    pub fn visivel(j: Janela) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        // SAFETY: so consulta; handle invalido devolve 0
+        j.0 == 0 || unsafe { IsWindowVisible(j.0 as *mut core::ffi::c_void) } != 0
+    }
+
     pub fn esconder(j: Janela) {
         if j.0 != 0 {
             // SAFETY: idem
@@ -163,7 +202,11 @@ mod win {
         }
     }
 
-    pub fn notificar(titulo: &str, texto: &str, ao_clicar: impl Fn() + Send + 'static) {
+    pub fn notificar(
+        titulo: &str,
+        texto: &str,
+        ao_clicar: impl Fn() + Send + 'static,
+    ) -> Result<(), String> {
         use tauri_winrt_notification::Toast;
         // instalado: identidade do atalho do Iniciar (nome e icone do app na notificacao)
         let id = if crate::banco::instalado() {
@@ -171,14 +214,15 @@ mod win {
         } else {
             Toast::POWERSHELL_APP_ID
         };
-        let _ = Toast::new(id)
+        Toast::new(id)
             .title(titulo)
             .text1(texto)
             .on_activated(move |_| {
                 ao_clicar();
                 Ok(())
             })
-            .show();
+            .show()
+            .map_err(|e| e.to_string())
     }
 
     /// Instalado: o processo usa a mesma identidade do atalho (agrupa na barra de tarefas).
@@ -222,7 +266,7 @@ mod win {
     ) -> Option<std::path::PathBuf> {
         use windows_sys::Win32::UI::Controls::Dialogs::{
             GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
-            OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+            OFN_PATHMUSTEXIST, OPENFILENAMEW,
         };
         let mut f: Vec<u16> = Vec::new();
         for (d, e) in filtro {
@@ -253,7 +297,8 @@ mod win {
             Flags: OFN_NOCHANGEDIR
                 | OFN_PATHMUSTEXIST
                 | if salvar {
-                    OFN_OVERWRITEPROMPT
+                    // sem pergunta de sobrescrever: a exportacao nunca grava por cima
+                    0
                 } else {
                     OFN_FILEMUSTEXIST
                 },
@@ -331,8 +376,22 @@ mod win {
     }
     pub fn mostrar(_: Janela) {}
     pub fn esconder(_: Janela) {}
-    pub fn notificar(titulo: &str, texto: &str, _: impl Fn() + Send + 'static) {
+    pub fn visivel(_: Janela) -> bool {
+        true
+    }
+    pub fn notificar(
+        titulo: &str,
+        texto: &str,
+        _: impl Fn() + Send + 'static,
+    ) -> Result<(), String> {
         eprintln!("[aviso] {titulo}: {texto}");
+        Ok(())
+    }
+    pub fn app_aberto() -> bool {
+        false
+    }
+    pub fn mensagem(titulo: &str, texto: &str) {
+        eprintln!("{titulo}: {texto}");
     }
     pub fn inicia_com_windows() -> bool {
         false
@@ -377,8 +436,8 @@ pub static MAXIMIZAR_AO_MOSTRAR: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 pub use win::{
-    abrir_pasta, abrir_url, cabe_na_tela, definir_identidade, definir_inicio, escolher_arquivo,
-    esconder, inicia_com_windows, janela, mostrar, notificar,
+    abrir_pasta, abrir_url, app_aberto, cabe_na_tela, definir_identidade, definir_inicio,
+    escolher_arquivo, esconder, inicia_com_windows, janela, mensagem, mostrar, notificar, visivel,
 };
 
 /// Pasta Downloads do usuario (sugestao para exportar).

@@ -1,14 +1,11 @@
 //! Historico de um produto e comparacao de varios no mesmo grafico.
 
-use std::collections::HashMap;
-
 use dados::{Cartao, PontoSerie, PrecosLojas};
 use eframe::egui::{self, Color32, RichText};
 use egui_plot::{HLine, HoverPosition, Line, LineStyle, Plot, PlotPoints, Points, Text};
-use nucleo::valores::Unidade;
-use nucleo::valores::reais;
+use nucleo::valores::{Unidade, data_hora, reais};
 
-use super::modelo::{Dia, data_curta, dias, por_dia, por_unidade, sigla, unidade};
+use super::modelo::{Dia, data_curta, dias, por_dia, por_unidade, unidade};
 use super::tema::{AZUL, LARANJA, Paleta, VERDE, VERMELHO, negrito};
 
 pub const PERIODOS: [(i64, &str); 5] = [
@@ -121,13 +118,6 @@ fn posicao(h: &HoverPosition<'_>) -> egui_plot::PlotPoint {
 /// Ponto que pode ser marcado com clique: (x, y, rotulo).
 type Alvo = (f64, f64, String);
 
-fn data_hora(q: &str) -> String {
-    match (q.get(..4), q.get(5..7), q.get(8..10), q.get(11..16)) {
-        (Some(a), Some(m), Some(d), Some(h)) => format!("{d}/{m}/{a} {h}"),
-        _ => q.to_string(),
-    }
-}
-
 /// Ponto mais proximo do clique, se estiver a ate `raio` pixels.
 pub fn mais_perto(
     alvos: &[Alvo],
@@ -209,7 +199,7 @@ pub fn grafico_produto(
     p: &Paleta,
 ) -> Option<i64> {
     let agora = agora_dias();
-    let un = unidade(c).map(sigla).unwrap_or("un");
+    let un = unidade(c).map(Unidade::sigla).unwrap_or("un");
     let rotulo = if por_un {
         format!("R$/{un}")
     } else {
@@ -318,8 +308,6 @@ pub fn grafico_produto(
     })
 }
 
-/// Precos de todas as lojas que tinham o produto numa checagem, como no feed antigo:
-/// menor preco em negrito, seta comparando com a checagem anterior da mesma loja.
 /// Espaco entre colunas das tabelas abaixo do grafico.
 const ESPACO_COL: f32 = 24.0;
 
@@ -353,6 +341,8 @@ fn cabecalho(ui: &mut egui::Ui, t: &str, largura: f32, p: &Paleta) {
     );
 }
 
+/// Precos de todas as lojas que tinham o produto numa checagem, como no feed antigo:
+/// menor preco em negrito, seta comparando com a checagem anterior da mesma loja.
 pub fn tabela_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta) {
     ui.label(
         RichText::new(format!("Lojas em {}", data_hora(&pl.quando)))
@@ -364,68 +354,68 @@ pub fn tabela_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta)
         return;
     }
     let un = unidade(c).filter(|u| *u != Unidade::Un);
-    let menor = pl.linhas.iter().map(|l| l.por).min();
+    // o menor e na base de comparacao: no granel, o menor por kg, nao a menor porcao
+    let menor = pl.linhas.iter().map(|l| l.por_cmp).min();
     let mut cab = vec!["Loja".to_string(), "De".into(), "Por".into()];
     if let Some(u) = un {
-        cab.push(format!("R$/{}", sigla(u)));
+        cab.push(format!("R$/{}", u.sigla()));
     }
     cab.push("Estoque".into());
     let larguras = larguras_colunas(ui.available_width(), cab.len(), true);
-    {
-        {
-            egui::Grid::new(("grade_lojas", c.barcode.clone()))
-                .striped(true)
-                .num_columns(cab.len())
-                .spacing([ESPACO_COL, 6.0])
-                .show(ui, |ui| {
-                    for (t, w) in cab.iter().zip(&larguras) {
-                        cabecalho(ui, t, *w, p);
+    egui::Grid::new(("grade_lojas", c.barcode.clone()))
+        .striped(true)
+        .num_columns(cab.len())
+        .spacing([ESPACO_COL, 6.0])
+        .show(ui, |ui| {
+            for (t, w) in cab.iter().zip(&larguras) {
+                cabecalho(ui, t, *w, p);
+            }
+            ui.end_row();
+            for l in &pl.linhas {
+                let destaque = Some(l.por_cmp) == menor;
+                let forte = |t: String| {
+                    if destaque {
+                        RichText::new(t).font(negrito(14.0)).color(p.texto)
+                    } else {
+                        RichText::new(t).color(p.texto)
                     }
-                    ui.end_row();
-                    for l in &pl.linhas {
-                        let destaque = Some(l.por) == menor;
-                        let forte = |t: String| {
-                            if destaque {
-                                RichText::new(t).font(negrito(14.0)).color(p.texto)
-                            } else {
-                                RichText::new(t).color(p.texto)
-                            }
-                        };
-                        ui.label(forte(l.nome.clone()));
-                        match l.de.filter(|d| *d > l.por) {
-                            Some(d) => {
-                                ui.label(RichText::new(reais(d)).strikethrough().color(p.fraco))
-                            }
-                            None => ui.label(""),
-                        };
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            ui.label(forte(reais(l.por)));
-                            match l.anterior {
-                                Some(a) if l.por < a => {
-                                    ui.label(RichText::new("▼").color(VERDE))
-                                        .on_hover_text(format!("antes R$ {}", reais(a)));
-                                }
-                                Some(a) if l.por > a => {
-                                    ui.label(RichText::new("▲").color(VERMELHO))
-                                        .on_hover_text(format!("antes R$ {}", reais(a)));
-                                }
-                                _ => {}
-                            }
-                        });
-                        if un.is_some() {
-                            ui.label(por_unidade(c, l.por).map(reais).unwrap_or_default());
+                };
+                ui.label(forte(l.nome.clone()));
+                match l.de.filter(|d| *d > l.por) {
+                    Some(d) => ui.label(RichText::new(reais(d)).strikethrough().color(p.fraco)),
+                    None => ui.label(""),
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(forte(reais(l.por)));
+                    match l.anterior {
+                        Some(a) if l.por < a => {
+                            ui.label(RichText::new("▼").color(VERDE))
+                                .on_hover_text(format!("antes R$ {}", reais(a)));
                         }
-                        ui.label(
-                            l.estoque
-                                .map(|e| format!("{e}").replace('.', ","))
-                                .unwrap_or_else(|| "-".into()),
-                        );
-                        ui.end_row();
+                        Some(a) if l.por > a => {
+                            ui.label(RichText::new("▲").color(VERMELHO))
+                                .on_hover_text(format!("antes R$ {}", reais(a)));
+                        }
+                        _ => {}
                     }
                 });
-        }
-    }
+                if un.is_some() {
+                    let v = if pl.por_unidade {
+                        Some(l.por_cmp)
+                    } else {
+                        por_unidade(c, l.por)
+                    };
+                    ui.label(forte(v.map(reais).unwrap_or_default()));
+                }
+                ui.label(
+                    l.estoque
+                        .map(|e| format!("{e}").replace('.', ","))
+                        .unwrap_or_else(|| "-".into()),
+                );
+                ui.end_row();
+            }
+        });
 }
 
 pub fn grafico_comparar(ui: &mut egui::Ui, itens: &[(&Cartao, &[PontoSerie])], p: &Paleta) {
@@ -494,42 +484,30 @@ pub fn tabela(ui: &mut egui::Ui, c: &Cartao, serie: &[PontoSerie], p: &Paleta) {
             .unwrap_or("sem estoque".into())
     };
     let larguras = larguras_colunas(ui.available_width(), 5, false);
-    {
-        {
-            egui::Grid::new(("grade", c.barcode.clone()))
-                .striped(true)
-                .num_columns(5)
-                .spacing([ESPACO_COL, 6.0])
-                .show(ui, |ui| {
-                    let cab = ["Dia", "Menor", "Maior", "Último", "Checagens"];
-                    for (t, w) in cab.iter().zip(&larguras) {
-                        cabecalho(ui, t, *w, p);
-                    }
-                    ui.end_row();
-                    for d in dias_.iter().rev() {
-                        ui.label(format!(
-                            "{}/{}/{}",
-                            d.dia.get(8..10).unwrap_or(""),
-                            d.dia.get(5..7).unwrap_or(""),
-                            d.dia.get(..4).unwrap_or("")
-                        ));
-                        ui.label(r(d.menor));
-                        ui.label(r(d.maior));
-                        ui.label(r(d.ultimo));
-                        ui.label(d.checagens.to_string());
-                        ui.end_row();
-                    }
-                });
-        }
-    }
-}
-
-/// Pede as series que faltam; devolve as que ja estao carregadas.
-pub fn series_de<'a>(
-    bcs: &[String],
-    series: &'a HashMap<String, Vec<PontoSerie>>,
-) -> Vec<Option<&'a Vec<PontoSerie>>> {
-    bcs.iter().map(|b| series.get(b)).collect()
+    egui::Grid::new(("grade", c.barcode.clone()))
+        .striped(true)
+        .num_columns(5)
+        .spacing([ESPACO_COL, 6.0])
+        .show(ui, |ui| {
+            let cab = ["Dia", "Menor", "Maior", "Último", "Checagens"];
+            for (t, w) in cab.iter().zip(&larguras) {
+                cabecalho(ui, t, *w, p);
+            }
+            ui.end_row();
+            for d in dias_.iter().rev() {
+                ui.label(format!(
+                    "{}/{}/{}",
+                    d.dia.get(8..10).unwrap_or(""),
+                    d.dia.get(5..7).unwrap_or(""),
+                    d.dia.get(..4).unwrap_or("")
+                ));
+                ui.label(r(d.menor));
+                ui.label(r(d.maior));
+                ui.label(r(d.ultimo));
+                ui.label(d.checagens.to_string());
+                ui.end_row();
+            }
+        });
 }
 
 #[cfg(test)]

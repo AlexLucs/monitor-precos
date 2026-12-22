@@ -1,4 +1,4 @@
-# Fase 1: checa o workspace (nucleo, mateus, app) em Windows e entrega o .exe do --checar.
+# Checa o workspace no Windows (fmt, clippy, testes) e entrega o .exe e o instalador de teste.
 name: App
 
 on:
@@ -27,6 +27,8 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Rust estável com clippy e rustfmt
         run: |
@@ -50,7 +52,7 @@ jobs:
 
       - name: Instalador (Inno Setup)
         run: |
-          choco install innosetup -y --no-progress
+          choco install innosetup --version=6.7.1 --allow-downgrade -y --no-progress
           ./target/release/monitor-precos.exe --gravar-icone target/monitor-precos.ico
           "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" //DVersao=0.0.0-teste instalador/monitor-precos.iss
 

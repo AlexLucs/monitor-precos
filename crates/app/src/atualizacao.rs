@@ -133,7 +133,7 @@ fn sha256_hex(b: &[u8]) -> String {
 
 /// Procura no GitHub. Ok(None) = ja esta na ultima.
 pub fn procurar() -> Result<Option<Novidade>, String> {
-    let c = mateus::http::Cliente::novo("");
+    let c = mateus::http::Cliente::so_https();
     let url = format!("https://api.github.com/repos/{REPOSITORIO}/releases/latest");
     let b = c.baixar(&url, LIMITE_JSON, Duration::from_secs(20))?;
     let v: Value = serde_json::from_slice(&b).map_err(|e| format!("resposta do GitHub: {e}"))?;
@@ -153,7 +153,7 @@ pub fn conferir(b: &[u8], esperado: &str) -> Result<(), String> {
 }
 
 fn baixar_para(n: &Novidade, arq: &Arquivo, destino: &Path) -> Result<(), String> {
-    let c = mateus::http::Cliente::novo("");
+    let c = mateus::http::Cliente::so_https();
     let url_somas = n
         .somas
         .as_deref()
@@ -169,6 +169,20 @@ fn baixar_para(n: &Novidade, arq: &Arquivo, destino: &Path) -> Result<(), String
     std::fs::write(destino, &b).map_err(|e| format!("não consegui gravar: {e}"))
 }
 
+/// Comeco do nome do instalador baixado para a pasta temporaria.
+const PREFIXO_SETUP: &str = "MonitorPrecos-Setup-";
+
+/// Apaga da pasta dada os instaladores de atualizacoes anteriores. Um que ainda esteja
+/// aberto nao sai agora: fica para a proxima vez.
+pub fn limpar_instaladores(pasta: &Path) {
+    for e in std::fs::read_dir(pasta).into_iter().flatten().flatten() {
+        let nome = e.file_name().to_string_lossy().to_string();
+        if nome.starts_with(PREFIXO_SETUP) && nome.ends_with(".exe") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Baixa e inicia a troca. Em caso de sucesso o app precisa sair logo em seguida.
 pub fn aplicar(n: &Novidade) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -177,7 +191,7 @@ pub fn aplicar(n: &Novidade) -> Result<(), String> {
             .instalador
             .as_ref()
             .ok_or("a versão nova não tem instalador")?;
-        let setup = std::env::temp_dir().join(format!("MonitorPrecos-Setup-{}.exe", n.versao));
+        let setup = std::env::temp_dir().join(format!("{PREFIXO_SETUP}{}.exe", n.versao));
         baixar_para(n, arq, &setup)?;
         // silencioso: fecha o app, instala por cima e abre de novo (ver o .iss)
         std::process::Command::new(&setup)
@@ -203,8 +217,9 @@ pub fn aplicar(n: &Novidade) -> Result<(), String> {
 
 /// Script que espera este processo sair (ate 30 tentativas de 1 s), troca o .exe e abre o
 /// novo. Se nao conseguir trocar, nao reabre nada e deixa o motivo no log da pasta.
-pub fn script_troca(exe: &Path, novo: &Path, pid: u32) -> String {
-    let log = exe.with_extension("atualizacao.txt");
+/// Os caminhos chegam pelas variaveis MP_NOVO, MP_EXE e MP_LOG: o cmd le o arquivo na
+/// pagina de codigo antiga, e um acento escrito aqui viraria outro caractere.
+pub fn script_troca(pid: u32) -> String {
     format!(
         "@echo off\r\n\
          set /a n=0\r\n\
@@ -218,21 +233,18 @@ pub fn script_troca(exe: &Path, novo: &Path, pid: u32) -> String {
          )\r\n\
          set /a t=0\r\n\
          :troca\r\n\
-         move /Y \"{novo}\" \"{exe}\" >nul 2>&1 && goto abre\r\n\
+         move /Y \"%MP_NOVO%\" \"%MP_EXE%\" >nul 2>&1 && goto abre\r\n\
          set /a t+=1\r\n\
          if %t% GEQ 10 goto falhou\r\n\
          ping -n 2 127.0.0.1 >nul\r\n\
          goto troca\r\n\
          :abre\r\n\
-         start \"\" \"{exe}\"\r\n\
+         start \"\" \"%MP_EXE%\"\r\n\
          goto fim\r\n\
          :falhou\r\n\
-         echo nao consegui trocar o programa; a versao nova ficou em \"{novo}\" > \"{log}\"\r\n\
+         echo nao consegui trocar o programa; a versao nova ficou em \"%MP_NOVO%\" > \"%MP_LOG%\"\r\n\
          :fim\r\n\
-         del \"%~f0\"\r\n",
-        novo = novo.display(),
-        exe = exe.display(),
-        log = log.display()
+         del \"%~f0\"\r\n"
     )
 }
 
@@ -240,10 +252,14 @@ pub fn script_troca(exe: &Path, novo: &Path, pid: u32) -> String {
 fn trocar_portatil(exe: &Path, novo: &Path) -> Result<(), String> {
     let script =
         std::env::temp_dir().join(format!("monitor-precos-troca-{}.cmd", std::process::id()));
-    std::fs::write(&script, script_troca(exe, novo, std::process::id()))
+    std::fs::write(&script, script_troca(std::process::id()))
         .map_err(|e| format!("não consegui preparar a troca: {e}"))?;
     let mut cmd = std::process::Command::new("cmd");
-    cmd.arg("/C").arg(&script);
+    cmd.arg("/C")
+        .arg(&script)
+        .env("MP_NOVO", novo)
+        .env("MP_EXE", exe)
+        .env("MP_LOG", exe.with_extension("atualizacao.txt"));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -341,13 +357,27 @@ mod testes {
 
     #[test]
     fn script_de_troca_espera_e_nao_reabre_se_falhar() {
-        let s = script_troca(
-            Path::new(r"C:\mp\monitor-precos.exe"),
-            Path::new(r"C:\mp\monitor-precos.exe.novo"),
-            42,
-        );
+        let s = script_troca(42);
+        assert!(s.is_ascii(), "o cmd nao le UTF-8");
         assert!(s.contains("PID eq 42"));
         assert!(s.contains("goto falhou"));
         assert!(s.find("move /Y").unwrap_or(0) < s.find("start").unwrap_or(0));
+    }
+
+    #[test]
+    fn limpa_so_os_instaladores_do_app() {
+        let d = std::env::temp_dir().join(format!("mp-setup-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for n in [
+            "MonitorPrecos-Setup-0.5.2.exe",
+            "outro-Setup.exe",
+            "nota.txt",
+        ] {
+            std::fs::write(d.join(n), b"x").unwrap();
+        }
+        limpar_instaladores(&d);
+        assert!(!d.join("MonitorPrecos-Setup-0.5.2.exe").exists());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

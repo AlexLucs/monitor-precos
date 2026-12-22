@@ -53,7 +53,12 @@ impl App {
         use crate::som::{EXTENSOES, META_VOLUME, Som};
         let atual = crate::som::atual();
         let pasta = self.pasta_sons();
-        let sons = crate::som::listar(&pasta);
+        let sons = self
+            .disco
+            .dados
+            .as_ref()
+            .map(|d| d.sons.clone())
+            .unwrap_or_default();
         let mut novo: Option<Som> = None;
         ui.horizontal(|ui| {
             let texto = match &atual {
@@ -130,6 +135,7 @@ impl App {
                                 origem: p,
                                 nome,
                                 erro: None,
+                                copiando: false,
                             });
                         }
                     }
@@ -173,7 +179,7 @@ impl App {
         self.janela_som_apagar(ctx, &pasta);
     }
 
-    fn gravar_som(&mut self, ctx: &egui::Context, s: crate::som::Som) {
+    pub(super) fn gravar_som(&mut self, ctx: &egui::Context, s: crate::som::Som) {
         let v = s.gravar();
         crate::som::definir(s);
         self.executar(ctx, move |b| {
@@ -202,11 +208,7 @@ impl App {
                 .color(ui.visuals().weak_text_color()),
             );
             ui.add_space(6.0);
-            let t = ui.add(
-                egui::TextEdit::singleline(&mut sn.nome)
-                    .hint_text("ex.: Sino")
-                    .desired_width(f32::INFINITY),
-            );
+            let t = crate::tela::campo::linha(ui, &mut sn.nome, "ex.: Sino", f32::INFINITY);
             if !t.has_focus() && sn.erro.is_none() && ui.memory(|m| m.focused().is_none()) {
                 t.request_focus();
             }
@@ -225,16 +227,22 @@ impl App {
                     )
                     .clicked();
                 fechar = ui.button("Cancelar").clicked();
+                if sn.copiando {
+                    ui.spinner();
+                }
             });
         });
-        if ok {
-            match crate::som::copiar(pasta, &sn.origem, &sn.nome) {
-                Ok(destino) => {
-                    self.ger.som_novo = None;
-                    self.gravar_som(ctx, crate::som::Som::Arquivo(destino));
-                }
-                Err(e) => sn.erro = Some(e),
-            }
+        if ok && !sn.copiando {
+            // o arquivo pode ser grande ou estar na rede: copia fora da tela
+            sn.copiando = true;
+            sn.erro = None;
+            let (pasta, origem, nome) = (pasta.to_path_buf(), sn.origem.clone(), sn.nome.clone());
+            let (tx, ctx) = (self.tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let r = crate::som::copiar(&pasta, &origem, &nome);
+                let _ = tx.send(Msg::Ger(MsgG::SomCopiado(origem, r)));
+                ctx.request_repaint();
+            });
         } else if fechar || r.should_close() {
             self.ger.som_novo = None;
         }
@@ -266,6 +274,7 @@ impl App {
                     if crate::som::atual() == crate::som::Som::Arquivo(arq) {
                         self.gravar_som(ctx, crate::som::Som::Beep);
                     }
+                    self.disco.reler();
                     self.status = format!("som \"{nome}\" removido");
                 }
                 Err(e) => self.ger.erro_ajustes = Some(e),
@@ -337,67 +346,8 @@ impl App {
                         .color(p.fraco),
                 );
                 ui.end_row();
-                ui.label("Avisos do Windows");
-                if ui
-                    .checkbox(&mut self.ger.avisos_ligados, "ligados")
-                    .changed()
-                {
-                    let v = if self.ger.avisos_ligados { "1" } else { "0" };
-                    self.executar(ctx, move |b| {
-                        gravar_ajuste(b, META_AVISOS_LIGADOS, v)
-                            .map(|_| "ajustes salvos".to_string())
-                    });
-                }
-                ui.label("");
-                ui.end_row();
-                ui.label("Ao fechar a janela");
-                if ui
-                    .checkbox(&mut self.ger.fechar_bandeja, "continuar na bandeja")
-                    .changed()
-                {
-                    let v = if self.ger.fechar_bandeja { "1" } else { "0" };
-                    self.executar(ctx, move |b| {
-                        gravar_ajuste(b, META_FECHAR, v).map(|_| "ajustes salvos".to_string())
-                    });
-                }
-                ui.label(
-                    RichText::new("para sair de vez, use \"Sair\" no menu do ícone da bandeja")
-                        .color(p.fraco),
-                );
-                ui.end_row();
-                ui.label("Iniciar com o Windows");
-                // confere o registro sempre: pode ter mudado fora do app
-                self.ger.inicia_windows = crate::sistema::inicia_com_windows();
-                let mut quer = self.ger.inicia_windows;
-                if ui
-                    .add_enabled(
-                        cfg!(windows),
-                        egui::Checkbox::new(&mut quer, "abrir na bandeja ao ligar o PC"),
-                    )
-                    .changed()
-                {
-                    let r = crate::sistema::definir_inicio(quer);
-                    let agora = crate::sistema::inicia_com_windows();
-                    self.ger.inicia_windows = agora;
-                    crate::registro::ajuste("iniciar_com_windows", if agora { "1" } else { "0" });
-                    self.ger.msg = Some(match (r, agora == quer) {
-                        (Err(e), _) => Err(format!("Iniciar com o Windows: {e}")),
-                        (Ok(()), false) => {
-                            Err("Iniciar com o Windows: o registro não aceitou a mudança"
-                                .to_string())
-                        }
-                        (Ok(()), true) => Ok(if agora {
-                            "vai iniciar com o Windows".to_string()
-                        } else {
-                            "não vai mais iniciar com o Windows".to_string()
-                        }),
-                    });
-                    self.ger.msg_em = None;
-                }
-                ui.label(
-                    RichText::new("conferido no registro do Windows a cada vez").color(p.fraco),
-                );
-                ui.end_row();
+                self.linhas_janela(ui, ctx, p);
+                self.linha_inicio(ui, p);
                 ui.label("Pausa dos avisos");
                 self.linha_pausa(ui);
                 ui.label("");
@@ -419,42 +369,7 @@ impl App {
                     RichText::new("volta a ficar desligada quando o app reinicia").color(p.fraco),
                 );
                 ui.end_row();
-                ui.label("Log em disco");
-                let mut log = crate::registro::ligado();
-                if ui
-                    .checkbox(&mut log, "gravar checagens, ajustes e erros")
-                    .changed()
-                {
-                    let pasta = self.banco.parent().map(Path::to_path_buf);
-                    if log {
-                        crate::registro::configurar(pasta);
-                        crate::registro::gravar("app", "log ligado");
-                    } else {
-                        crate::registro::gravar("app", "log desligado");
-                        crate::registro::configurar(None);
-                    }
-                    let v = if log { "1" } else { "0" };
-                    self.executar(ctx, move |b| {
-                        b.gravar_meta(crate::registro::META_LOG, v)
-                            .map(|_| "ajustes salvos".to_string())
-                    });
-                }
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} na pasta dos dados, até 5 MB (gira sozinho)",
-                            crate::registro::ARQUIVO
-                        ))
-                        .color(p.fraco),
-                    );
-                    if let Some(d) = self.banco.parent() {
-                        let arq = d.join(crate::registro::ARQUIVO);
-                        if arq.exists() && ui.link("abrir").clicked() {
-                            crate::sistema::abrir_pasta(&arq);
-                        }
-                    }
-                });
-                ui.end_row();
+                self.linha_log(ui, ctx, p);
             });
         ui.add_space(6.0);
         ui.label(
@@ -474,7 +389,126 @@ impl App {
         if let Some(e) = &self.ger.erro_ajustes {
             ui.label(RichText::new(e).color(VERMELHO));
         }
-        // salva sozinho: 0,7 s depois da ultima mudanca, com o mouse solto
+        self.salvar_tempos(ctx);
+    }
+
+    /// Avisos do Windows e o que fazer ao fechar a janela.
+    fn linhas_janela(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
+        ui.label("Avisos do Windows");
+        if ui
+            .checkbox(&mut self.ger.avisos_ligados, "ligados")
+            .changed()
+        {
+            let v = if self.ger.avisos_ligados { "1" } else { "0" };
+            self.executar(ctx, move |b| {
+                gravar_ajuste(b, META_AVISOS_LIGADOS, v).map(|_| "ajustes salvos".to_string())
+            });
+        }
+        ui.label("");
+        ui.end_row();
+        ui.label("Ao fechar a janela");
+        if ui
+            .checkbox(&mut self.ger.fechar_bandeja, "continuar na bandeja")
+            .changed()
+        {
+            let v = if self.ger.fechar_bandeja { "1" } else { "0" };
+            self.executar(ctx, move |b| {
+                gravar_ajuste(b, META_FECHAR, v).map(|_| "ajustes salvos".to_string())
+            });
+        }
+        ui.label(
+            RichText::new("para sair de vez, use \"Sair\" no menu do ícone da bandeja")
+                .color(p.fraco),
+        );
+        ui.end_row();
+    }
+
+    /// Iniciar com o Windows (chave no registro).
+    fn linha_inicio(&mut self, ui: &mut egui::Ui, p: &Paleta) {
+        ui.label("Iniciar com o Windows");
+        // relido com a aba aberta: pode ter mudado fora do app
+        let mut quer = self.disco.dados.as_ref().is_some_and(|d| d.inicia_windows);
+        if ui
+            .add_enabled(
+                cfg!(windows) && self.disco.dados.is_some(),
+                egui::Checkbox::new(&mut quer, "abrir na bandeja ao ligar o PC"),
+            )
+            .changed()
+        {
+            let r = crate::sistema::definir_inicio(quer);
+            let agora = crate::sistema::inicia_com_windows();
+            if let Some(d) = &mut self.disco.dados {
+                d.inicia_windows = agora;
+            }
+            crate::registro::ajuste("iniciar_com_windows", if agora { "1" } else { "0" });
+            self.ger.msg = Some(match (r, agora == quer) {
+                (Err(e), _) => Err(format!("Iniciar com o Windows: {e}")),
+                (Ok(()), false) => {
+                    Err("Iniciar com o Windows: o registro não aceitou a mudança".to_string())
+                }
+                (Ok(()), true) => Ok(if agora {
+                    "vai iniciar com o Windows".to_string()
+                } else {
+                    "não vai mais iniciar com o Windows".to_string()
+                }),
+            });
+            self.ger.msg_em = None;
+        }
+        ui.label(
+            RichText::new("conferido no registro do Windows com esta aba aberta").color(p.fraco),
+        );
+        ui.end_row();
+    }
+
+    /// Log em disco: ligar, desligar e abrir.
+    fn linha_log(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
+        ui.label("Log em disco");
+        let mut log = crate::registro::ligado();
+        if ui
+            .checkbox(&mut log, "gravar checagens, ajustes e erros")
+            .changed()
+        {
+            let pasta = self.banco.parent().map(Path::to_path_buf);
+            if log {
+                crate::registro::configurar(pasta);
+                crate::registro::gravar("app", "log ligado");
+            } else {
+                crate::registro::gravar("app", "log desligado");
+                crate::registro::configurar(None);
+            }
+            self.disco.reler();
+            let v = if log { "1" } else { "0" };
+            self.executar(ctx, move |b| {
+                b.gravar_meta(crate::registro::META_LOG, v)
+                    .map(|_| "ajustes salvos".to_string())
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} na pasta dos dados, até 5 MB (gira sozinho)",
+                    crate::registro::ARQUIVO
+                ))
+                .color(p.fraco),
+            );
+            if let Some(d) = self.banco.parent() {
+                let arq = d.join(crate::registro::ARQUIVO);
+                if self
+                    .disco
+                    .dados
+                    .as_ref()
+                    .is_some_and(|d| d.tam_log.is_some())
+                    && ui.link("abrir").clicked()
+                {
+                    crate::sistema::abrir_pasta(&arq);
+                }
+            }
+        });
+        ui.end_row();
+    }
+
+    /// Salva os tempos sozinho: 0,7 s depois da ultima mudanca, com o mouse solto.
+    fn salvar_tempos(&mut self, ctx: &egui::Context) {
         let atual = (self.ger.intervalo.minutos(), self.ger.aviso.minutos());
         let agora = ctx.input(|i| i.time);
         if self.ger.carregado && atual != self.ger.visto {
@@ -525,10 +559,10 @@ impl App {
                 ui.label(format!(
                     "{}{}",
                     env!("CARGO_PKG_VERSION"),
-                    if crate::banco::instalado() {
-                        " (instalado)"
-                    } else {
-                        " (portátil)"
+                    match &self.disco.dados {
+                        Some(d) if d.instalado => " (instalado)",
+                        Some(_) => " (portátil)",
+                        None => "",
                     }
                 ));
                 ui.end_row();

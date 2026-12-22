@@ -129,6 +129,15 @@ impl App {
             return;
         };
         let Some(c) = self.cartoes.iter().find(|c| c.barcode == bc).cloned() else {
+            if !self.carregando {
+                ui.label(
+                    RichText::new(
+                        "Este produto está pausado ou foi removido. Escolha outro na lista ao lado, \
+                         ou ligue-o de novo na aba Cadastro.",
+                    )
+                    .color(p.fraco),
+                );
+            }
             return;
         };
         self.pedir_series(ctx, vec![bc.clone()]);
@@ -142,7 +151,12 @@ impl App {
                 .clicked()
             {
                 let un = if self.por_unidade {
-                    format!("R$/{}", unidade(&c).map(modelo::sigla).unwrap_or("un"))
+                    format!(
+                        "R$/{}",
+                        unidade(&c)
+                            .map(nucleo::valores::Unidade::sigla)
+                            .unwrap_or("un")
+                    )
                 } else {
                     "R$".into()
                 };
@@ -154,9 +168,13 @@ impl App {
                         Some(a)
                     }
                 });
-                self.exportar(&c.nome, &un, &s, alvo);
+                self.exportar(ctx, &c.nome, &un, &s, alvo);
             }
-            ui.label(RichText::new(format!("{} checagens no período", serie.len())).color(p.fraco));
+            let mut t = format!("{} checagens no período", serie.len());
+            if let Some(n) = self.fora_da_base.get(&bc).filter(|n| **n > 0) {
+                t.push_str(&format!(" · {n} em outra unidade não aparecem"));
+            }
+            ui.label(RichText::new(t).color(p.fraco));
         });
         self.aviso_exportado(ui, p);
         let marcada = historico::grafico_produto(ui, &c, &serie, self.por_unidade, p);
@@ -213,7 +231,7 @@ impl App {
                         Some(serie_exportar(c, pts, true))
                     })
                     .collect();
-                self.exportar("Comparação", "R$ por unidade", &s, None);
+                self.exportar(ctx, "Comparação", "R$ por unidade", &s, None);
             }
         });
         self.aviso_exportado(ui, p);
