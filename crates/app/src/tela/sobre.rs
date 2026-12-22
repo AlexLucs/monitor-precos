@@ -47,6 +47,8 @@ pub fn informacoes(
 
 impl App {
     pub(super) fn aba_sobre(&mut self, ui: &mut egui::Ui, p: &Paleta) {
+        let ctx = ui.ctx().clone();
+        self.janela_atualizar(&ctx, p);
         egui::ScrollArea::vertical()
             .id_salt("sobre")
             .auto_shrink(false)

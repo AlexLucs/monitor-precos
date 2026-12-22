@@ -356,19 +356,6 @@ impl App {
                 self.linha_som(ui, ctx);
                 ui.label(RichText::new("toca junto com os avisos do Windows").color(p.fraco));
                 ui.end_row();
-                ui.label("Estatísticas");
-                if ui
-                    .checkbox(&mut self.est.ligada, "mostrar a aba Estatísticas")
-                    .changed()
-                    && !self.est.ligada
-                    && self.aba == Aba::Estatisticas
-                {
-                    self.aba = Aba::Ajustes;
-                }
-                ui.label(
-                    RichText::new("volta a ficar desligada quando o app reinicia").color(p.fraco),
-                );
-                ui.end_row();
                 self.linha_log(ui, ctx, p);
             });
         ui.add_space(6.0);
@@ -544,6 +531,85 @@ impl App {
         }
     }
 
+    /// Baixa e aplica a versao nova numa thread (o app reinicia ao terminar).
+    pub(in crate::tela) fn iniciar_atualizacao(
+        &mut self,
+        ctx: &egui::Context,
+        n: crate::atualizacao::Novidade,
+    ) {
+        if self.ger.atualizando {
+            return;
+        }
+        self.ger.atualizando = true;
+        self.ger.erro_atualizacao = None;
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = crate::atualizacao::aplicar(&n);
+            let _ = tx.send(Msg::Ger(MsgG::Aplicada(r)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Janela "Atualizar para a versao x?" (aberta pelo aviso de versao nova).
+    pub(in crate::tela) fn janela_atualizar(&mut self, ctx: &egui::Context, p: &Paleta) {
+        if !self.ger.perguntar_atualizacao {
+            return;
+        }
+        let Some(n) = self.ger.novidade.clone() else {
+            self.ger.perguntar_atualizacao = false;
+            return;
+        };
+        let (mut atualizar, mut fechar) = (false, false);
+        let r = egui::Modal::new(egui::Id::unique("perguntar_atualizacao")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(
+                RichText::new(format!("Atualizar para a versão {}?", n.versao)).font(negrito(18.0)),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!(
+                    "Você está na {}. O app baixa a versão nova, confere o SHA-256 e reinicia.",
+                    env!("CARGO_PKG_VERSION")
+                ))
+                .color(p.fraco),
+            );
+            if let Some(e) = &self.ger.erro_atualizacao {
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("A atualização falhou: {e}")).color(VERMELHO));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if self.ger.atualizando {
+                    ui.spinner();
+                    ui.label(RichText::new("baixando…").color(p.fraco));
+                } else {
+                    atualizar = ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Atualizar agora").color(Color32::WHITE),
+                            )
+                            .fill(AZUL),
+                        )
+                        .clicked();
+                    if !n.pagina.is_empty()
+                        && ui
+                            .button("Ver novidades")
+                            .on_hover_text(&n.pagina)
+                            .clicked()
+                    {
+                        crate::sistema::abrir_url(&n.pagina);
+                    }
+                    fechar = ui.button("Agora não").clicked();
+                }
+            });
+        });
+        if atualizar {
+            self.iniciar_atualizacao(ctx, n);
+        } else if fechar || (r.should_close() && !self.ger.atualizando) {
+            self.ger.perguntar_atualizacao = false;
+        }
+    }
+
     pub(in crate::tela) fn sobre(&mut self, ui: &mut egui::Ui, p: &Paleta) {
         let pasta = self
             .banco
@@ -622,13 +688,7 @@ impl App {
                             )
                             .clicked()
                         {
-                            self.ger.atualizando = true;
-                            let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
-                            std::thread::spawn(move || {
-                                let r = crate::atualizacao::aplicar(&n);
-                                let _ = tx.send(Msg::Ger(MsgG::Aplicada(r)));
-                                ctx.request_repaint();
-                            });
+                            self.iniciar_atualizacao(ui.ctx(), n.clone());
                         }
                         if self.ger.atualizando {
                             ui.spinner();

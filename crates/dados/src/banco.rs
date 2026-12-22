@@ -834,14 +834,14 @@ impl Banco {
         let mut s = self
             .con
             .prepare(
-                "SELECT p.market_id, COALESCE(l.nome, p.market_id), p.por, p.de, p.estoque,
+                "SELECT p.market_id, COALESCE(l.nome, (SELECT n.nome FROM nomes_loja n WHERE n.market_id = p.market_id ORDER BY n.rowid DESC LIMIT 1), p.market_id), p.por, p.de, p.estoque,
                         (SELECT a.por FROM precos a WHERE a.checagem = ?3 AND a.barcode = p.barcode
                            AND a.market_id = p.market_id AND a.situacao = 'ok'),
                         COALESCE(p.por_cmp, p.por)
                  FROM precos p LEFT JOIN lojas l ON l.market_id = p.market_id
                  WHERE p.checagem = ?1 AND p.barcode = ?2 AND p.situacao = 'ok'
                    AND p.por IS NOT NULL
-                 ORDER BY COALESCE(p.por_cmp, p.por), COALESCE(l.nome, p.market_id)",
+                 ORDER BY COALESCE(p.por_cmp, p.por), COALESCE(l.nome, (SELECT n.nome FROM nomes_loja n WHERE n.market_id = p.market_id ORDER BY n.rowid DESC LIMIT 1), p.market_id)",
             )
             .map_err(erro)?;
         let linhas = s
@@ -874,11 +874,14 @@ impl Banco {
 
     /// Produtos ativos com o menor preco da ultima checagem e a serie desde `desde`.
     pub fn vitrine(&self, desde: &str) -> Res<Vec<Cartao>> {
-        let nomes: HashMap<String, String> = self
-            .lojas()?
-            .into_iter()
-            .map(|l| (l.market_id, l.nome))
+        let todas = self.lojas()?;
+        let ativas: std::collections::HashSet<String> = todas
+            .iter()
+            .filter(|l| l.ativa)
+            .map(|l| l.market_id.clone())
             .collect();
+        let nomes: HashMap<String, String> =
+            todas.into_iter().map(|l| (l.market_id, l.nome)).collect();
         let mut fotos = self
             .con
             .prepare("SELECT barcode, foto FROM produtos")
@@ -910,7 +913,20 @@ impl Banco {
                 Some((id, q, m, d, base)) => {
                     let base = base_de(base);
                     granel = matches!(base, Some(Base::Por(_)));
-                    for pr in self.precos_da_checagem(id, &p.barcode)? {
+                    let precos = self.precos_da_checagem(id, &p.barcode)?;
+                    // a loja do menor preco saiu do monitoramento: menor entre as que ficaram
+                    let v = Self::precos_nucleo(&precos);
+                    let ativa = |m: &str| ativas.contains(m);
+                    let m = match m {
+                        Some(x) if nucleo::decisao::menor_saiu(&v, x, ativa) => {
+                            nucleo::decisao::menor_entre_ativas(&v, ativa)
+                        }
+                        x => x,
+                    };
+                    for pr in precos
+                        .into_iter()
+                        .filter(|pr| ativas.contains(&pr.market_id))
+                    {
                         if m.is_some() && pr.situacao == Some(Situacao::Ok) && pr.por_cmp == m {
                             // antes da 0.5.3 a base nao era gravada
                             if base.is_none() && pr.por.is_some() && pr.por != pr.por_cmp {
@@ -1184,6 +1200,81 @@ impl Banco {
             .map_err(erro)?;
         }
         t.commit().map_err(erro)
+    }
+
+    /// Tira a loja da lista. O historico de precos dela fica; o nome vai para
+    /// nomes_loja para os graficos antigos. Se voltar numa busca, volta desmarcada.
+    pub fn remover_loja(&mut self, market_id: &str) -> Res<()> {
+        let t = self.escrita()?;
+        t.execute(
+            "INSERT OR IGNORE INTO nomes_loja (market_id, nome)
+             SELECT market_id, nome FROM lojas WHERE market_id = ?1",
+            [market_id],
+        )
+        .map_err(erro)?;
+        t.execute("DELETE FROM lojas WHERE market_id = ?1", [market_id])
+            .map_err(erro)?;
+        t.commit().map_err(erro)
+    }
+
+    /// Precos da checagem no formato das regras do nucleo: (loja, com estoque, preco de
+    /// comparacao).
+    fn precos_nucleo(v: &[PrecoGravar]) -> Vec<nucleo::decisao::PrecoLoja<'_>> {
+        v.iter()
+            .map(|p| {
+                (
+                    p.market_id.as_str(),
+                    p.situacao == Some(Situacao::Ok),
+                    p.por_cmp.or(p.por),
+                )
+            })
+            .collect()
+    }
+
+    /// Depois de remover ou desmarcar lojas: produtos cujo menor preco vinha so de lojas
+    /// que sairam ganham o menor entre as que ficaram (ultimos precos gravados, sem rede)
+    /// no estado, para a proxima checagem nao avisar por isso. O historico nao muda.
+    /// Devolve os codigos recalculados (para checar logo).
+    pub fn recalcular_sem_lojas(&mut self) -> Res<Vec<String>> {
+        use nucleo::decisao::{estado_sem_lojas, menor_entre_ativas, menor_saiu};
+        let ativas: std::collections::HashSet<String> = self
+            .lojas()?
+            .into_iter()
+            .filter(|l| l.ativa)
+            .map(|l| l.market_id)
+            .collect();
+        let ativa = |m: &str| ativas.contains(m);
+        let estados = self.estados()?;
+        let mut s = self
+            .con
+            .prepare(
+                "SELECT p.barcode, p.ultima_checagem, r.menor FROM produtos p
+                 JOIN resultados r ON r.checagem = p.ultima_checagem AND r.barcode = p.barcode
+                 WHERE p.ativo = 1 AND p.removido = 0 AND r.menor IS NOT NULL",
+            )
+            .map_err(erro)?;
+        let itens: Vec<(String, i64, i64)> = s
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(erro)?
+            .collect::<Result<_, _>>()
+            .map_err(erro)?;
+        drop(s);
+        let mut mudar = Vec::new();
+        for (bc, chk, menor) in itens {
+            let precos = self.precos_da_checagem(chk, &bc)?;
+            let v = Self::precos_nucleo(&precos);
+            if menor_saiu(&v, menor, ativa) {
+                mudar.push((bc, menor_entre_ativas(&v, ativa)));
+            }
+        }
+        let t = self.escrita()?;
+        for (bc, novo) in &mudar {
+            if let Some(e) = estados.get(bc) {
+                salvar_estado_em(&t, bc, &estado_sem_lojas(e, *novo, ativa))?;
+            }
+        }
+        t.commit().map_err(erro)?;
+        Ok(mudar.into_iter().map(|(bc, _)| bc).collect())
     }
 
     pub fn avisos(&self, so_nao_lidos: bool, limite: i64) -> Res<Vec<AvisoDb>> {
@@ -1494,6 +1585,75 @@ pub(crate) fn gravar_checagem_em(t: &Connection, c: &NovaChecagem) -> Res<i64> {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn remover_ou_desmarcar_loja_recalcula_o_menor() {
+        let mut b = Banco::em_memoria().expect("banco");
+        b.salvar_lojas(&[loja("a", "Loja A"), loja("b", "Loja B")])
+            .expect("lojas");
+        b.con
+            .execute_batch(
+                "INSERT INTO produtos (barcode, nome) VALUES ('1', 'Leite'), ('2', 'Cafe');
+                 INSERT INTO checagens (id, inicio, fim, origem)
+                   VALUES (1, '2026-12-20T10:00:00-03:00', '2026-12-20T10:00:01-03:00', 'agenda');
+                 INSERT INTO resultados (checagem, barcode, menor, motivo)
+                   VALUES (1, '1', 900, 'igual'), (1, '2', 500, 'igual');
+                 INSERT INTO precos (checagem, barcode, market_id, situacao, por, por_cmp) VALUES
+                   (1, '1', 'a', 'ok', 900, 900), (1, '1', 'b', 'ok', 1000, 1000),
+                   (1, '2', 'a', 'ok', 600, 600), (1, '2', 'b', 'ok', 500, 500);
+                 UPDATE produtos SET ultima_checagem = 1;
+                 INSERT INTO estado_produto VALUES
+                   ('1', 1, 900, '{\"a\":900,\"b\":1000}', '[]', '[\"a\",\"b\"]', 0, 0, 0, NULL),
+                   ('2', 1, 500, '{\"a\":600,\"b\":500}', '[]', '[\"a\",\"b\"]', 0, 0, 0, NULL);",
+            )
+            .expect("dados");
+        let menor = |b: &Banco, bc: &str| {
+            b.vitrine("2026-12-01")
+                .unwrap()
+                .into_iter()
+                .find(|c| c.barcode == bc)
+                .and_then(|c| c.menor)
+        };
+        assert_eq!(menor(&b, "1"), Some(900));
+        // desmarcar a loja A: so o leite (menor em A) muda
+        b.salvar_lojas(&[
+            LojaDb {
+                ativa: false,
+                ..loja("a", "Loja A")
+            },
+            loja("b", "Loja B"),
+        ])
+        .expect("desmarca");
+        assert_eq!(
+            b.recalcular_sem_lojas().expect("recalcula"),
+            vec!["1".to_string()]
+        );
+        assert_eq!(menor(&b, "1"), Some(1000));
+        assert_eq!(menor(&b, "2"), Some(500));
+        let e = b.estados().expect("estados");
+        assert_eq!(e["1"].menor, Some(Some(1000)));
+        assert!(!e["1"].precos.contains_key("a"));
+        assert_eq!(e["2"].menor, Some(Some(500)), "cafe nao muda");
+        // historico intacto
+        let r: i64 = b
+            .con
+            .query_row(
+                "SELECT menor FROM resultados WHERE barcode = '1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(r, 900);
+        // remover a loja B: sai da lista, o nome fica para o historico
+        b.remover_loja("b").expect("remove");
+        assert!(b.lojas().unwrap().iter().all(|l| l.market_id != "b"));
+        let pl = b.precos_lojas("2", None).unwrap().unwrap();
+        assert!(pl.linhas.iter().any(|l| l.nome == "Loja B"));
+        let mut afetados = b.recalcular_sem_lojas().expect("recalcula");
+        afetados.sort();
+        assert_eq!(afetados, vec!["1".to_string(), "2".to_string()]);
+        assert_eq!(menor(&b, "1"), None, "nenhuma loja monitorada tem o leite");
+    }
 
     fn loja(id: &str, nome: &str) -> LojaDb {
         LojaDb {

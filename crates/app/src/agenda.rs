@@ -309,6 +309,8 @@ pub enum Pedido {
     ChecarTudo,
     /// Releia ajustes e produtos (algo mudou na janela).
     Acordar,
+    /// Cheque logo estes produtos (lojas removidas ou desmarcadas mudaram o menor preco).
+    Checar(Vec<String>),
 }
 
 pub enum Evento {
@@ -374,12 +376,13 @@ fn rodar(
         crate::registro::erro(&format!("preparar avisos: {e}"));
     }
     let mut tudo = false;
+    let mut extra: Vec<String> = Vec::new();
     let mut ultimo_erro: Option<String> = None;
     loop {
         // um panico (defeito do app) nao pode acabar com o monitoramento: vira erro na
         // tela e a proxima rodada tenta de novo (o detalhe vai para o falha.txt)
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            rodada(&banco, &mut e, tudo, &ao_evento, &notificar)
+            rodada(&banco, &mut e, tudo, &extra, &ao_evento, &notificar)
         }))
         .unwrap_or_else(|_| Err("falha interna; veja o arquivo falha.txt".into()));
         match r {
@@ -401,17 +404,20 @@ fn rodar(
             ao_evento(Evento::Checando(false));
         }
         tudo = false;
+        extra.clear();
+        let mut receber = |p: Pedido| match p {
+            Pedido::ChecarTudo => tudo = true,
+            Pedido::Acordar => {}
+            Pedido::Checar(v) => extra.extend(v),
+        };
         match rx.recv_timeout(PASSO) {
-            Ok(Pedido::ChecarTudo) => tudo = true,
-            Ok(Pedido::Acordar) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(p) => receber(p),
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         // junta pedidos acumulados
         while let Ok(p) = rx.try_recv() {
-            match p {
-                Pedido::ChecarTudo => tudo = true,
-                Pedido::Acordar => {}
-            }
+            receber(p);
         }
     }
 }
@@ -420,6 +426,7 @@ fn rodada(
     banco: &std::path::Path,
     e: &mut Estado,
     tudo: bool,
+    extra: &[String],
     ao_evento: &impl Fn(Evento),
     notificar: &impl Fn(&str, &str) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -450,10 +457,19 @@ fn rodada(
         Vec::new()
     } else if tudo {
         itens.iter().map(|(bc, _)| bc.clone()).collect()
-    } else if agora >= e.espera_ate {
-        vencidos(&itens, geral, &ultimas(&b)?, agora)
     } else {
-        Vec::new()
+        let mut v = if agora >= e.espera_ate {
+            vencidos(&itens, geral, &ultimas(&b)?, agora)
+        } else {
+            Vec::new()
+        };
+        // pedidos da janela (lojas tiradas): so produtos ativos, sem repetir
+        for bc in extra {
+            if itens.iter().any(|(i, _)| i == bc) && !v.contains(bc) {
+                v.push(bc.clone());
+            }
+        }
+        v
     };
     drop(b);
     if !alvo.is_empty() {
