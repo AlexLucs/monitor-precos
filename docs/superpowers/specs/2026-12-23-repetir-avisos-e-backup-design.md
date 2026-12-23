@@ -1,4 +1,4 @@
-# Repetir avisos não confirmados e backup diário (0.6.0)
+# Repetir avisos não confirmados e backup diário (0.5.6)
 
 Plano aprovado pelo Leon em 23/12/2026.
 
@@ -10,7 +10,7 @@ Plano aprovado pelo Leon em 23/12/2026.
 - Quando a hora de um aviso vence, a notificação leva todos os que faltam confirmar, e a contagem de tempo recomeça para todos.
 - Só repete com teclado ou mouse usado nos últimos 5 minutos; senão espera, sem gastar a vez.
 - Novidade do mesmo produto substitui a anterior, com contagem nova. Pausa, avisos desligados e o tempo mínimo entre avisos valem também para as repetições.
-- Estado no banco (migração 4): `confirmado`, `repeticoes`, `mostrado_em`. Avisos anteriores à 0.6.0 não se repetem.
+- Estado no banco (migração 4): `confirmado`, `repeticoes`, `mostrado_em`. Avisos anteriores à 0.5.6 não se repetem.
 
 Descartado: notificação fixa na tela até o clique (atrapalha) e repetição sem limite (cansa).
 
