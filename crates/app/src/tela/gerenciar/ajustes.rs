@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// Maximo de repeticoes de um aviso e tempo entre elas (5 min a 1 dia).
+const REPETIR_MAX: i64 = 10;
+const REPETIR_FAIXA: std::ops::RangeInclusive<i64> = 5..=1440;
+
 impl App {
     /// Estado da pausa (a mesma da bandeja) e como pausar ou religar.
     pub(in crate::tela) fn linha_pausa(&mut self, ui: &mut egui::Ui) {
@@ -346,6 +350,7 @@ impl App {
                         .color(p.fraco),
                 );
                 ui.end_row();
+                self.linha_repetir(ui, ctx, p);
                 self.linhas_janela(ui, ctx, p);
                 self.linha_inicio(ui, p);
                 ui.label("Pausa dos avisos");
@@ -377,6 +382,37 @@ impl App {
             ui.label(RichText::new(e).color(VERMELHO));
         }
         self.salvar_tempos(ctx);
+    }
+
+    /// Repetir os avisos nao confirmados: ligar, depois de quanto tempo e quantas vezes.
+    fn linha_repetir(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
+        ui.label("Repetir não confirmados");
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut self.ger.repetir, "após").changed() {
+                let v = if self.ger.repetir { "1" } else { "0" };
+                self.executar(ctx, move |b| {
+                    gravar_ajuste(b, META_REPETIR, v).map(|_| "ajustes salvos".to_string())
+                });
+            }
+            ui.add_enabled_ui(self.ger.repetir, |ui| {
+                campo_tempo(ui, "iv_repetir", &mut self.ger.repetir_apos);
+            });
+            ui.add_enabled(
+                self.ger.repetir,
+                egui::DragValue::new(&mut self.ger.repetir_vezes)
+                    .range(1..=REPETIR_MAX)
+                    .speed(0.05)
+                    .prefix("até ")
+                    .custom_formatter(|n, _| {
+                        format!("{n:.0} {}", if n == 1.0 { "vez" } else { "vezes" })
+                    })
+                    .custom_parser(|t| t.split_whitespace().find_map(|x| x.parse().ok())),
+            );
+        });
+        ui.label(
+            RichText::new("para confirmar, clique na notificação ou em \"Entendi\"").color(p.fraco),
+        );
+        ui.end_row();
     }
 
     /// Avisos do Windows e o que fazer ao fechar a janela.
@@ -496,7 +532,12 @@ impl App {
 
     /// Salva os tempos sozinho: 0,7 s depois da ultima mudanca, com o mouse solto.
     fn salvar_tempos(&mut self, ctx: &egui::Context) {
-        let atual = (self.ger.intervalo.minutos(), self.ger.aviso.minutos());
+        let atual = (
+            self.ger.intervalo.minutos(),
+            self.ger.aviso.minutos(),
+            self.ger.repetir_apos.minutos(),
+            self.ger.repetir_vezes,
+        );
         let agora = ctx.input(|i| i.time);
         if self.ger.carregado && atual != self.ger.visto {
             self.ger.visto = atual;
@@ -505,12 +546,14 @@ impl App {
         if self.ger.carregado && atual != self.ger.salvo {
             let solto = !ctx.input(|i| i.pointer.any_down());
             if solto && agora - self.ger.mudou_em > 0.7 && !self.ger.gravando {
-                let (iv, av) = atual;
+                let (iv, av, rep, vezes) = atual;
                 let ok = validar_intervalo(iv).and_then(|iv| {
-                    if (0..=1440).contains(&av) {
-                        Ok((iv, av))
-                    } else {
+                    if !(0..=1440).contains(&av) {
                         Err("o tempo entre avisos vai de 0 a 1 dia".to_string())
+                    } else if !REPETIR_FAIXA.contains(&rep) {
+                        Err("a repetição dos avisos vai de 5 minutos a 1 dia".to_string())
+                    } else {
+                        Ok((iv, av))
                     }
                 });
                 self.ger.salvo = atual;
@@ -520,6 +563,8 @@ impl App {
                         self.executar(ctx, move |b| {
                             gravar_ajuste(b, META_INTERVALO, &iv.to_string())?;
                             gravar_ajuste(b, META_AVISO, &av.to_string())?;
+                            gravar_ajuste(b, META_REPETIR_MIN, &rep.to_string())?;
+                            gravar_ajuste(b, META_REPETIR_VEZES, &vezes.to_string())?;
                             Ok("ajustes salvos".into())
                         });
                     }

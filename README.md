@@ -16,8 +16,13 @@ Na página de [Releases](../../releases/latest):
 - **`monitor-precos-x.y.z-portatil.exe`**: sem instalar. Crie uma pasta `dados` ao lado
   do `.exe` para guardar os dados ali.
 
+Todo dia, a partir das 3h (ou cerca de 10 minutos depois de o app abrir), uma cópia do banco vai
+para a pasta `copias`, ao lado dele, com a data no nome (`copia-diaria-2026-12-23.db`). Ficam as
+3 mais novas. Elas estão no mesmo disco do banco: para se proteger da perda do disco, copie a
+pasta para outro lugar.
+
 Antes de atualizar a estrutura do banco ou de apagar o histórico de um produto, o app guarda
-uma cópia do banco na pasta `copias`, ao lado dele: as 3 mais recentes de antes de atualizar e,
+outra cópia na mesma pasta, à parte das diárias: as 3 mais recentes de antes de atualizar e,
 por 30 dias, as de antes de apagar um histórico.
 
 Na primeira execução o Windows pode mostrar "o Windows protegeu o computador"
@@ -53,7 +58,7 @@ de quebras de linha e caracteres invisíveis.
 | **Cadastro** | Busca, inclusão, edição e remoção de produtos (remover guarda o histórico, a menos que você marque para apagar). |
 | **Avisos** | Mudanças de preço, campanhas novas e produto sem estoque em todas as lojas. Mostra só os não lidos; **Mostrar todos** traz o resto. |
 | **Lojas** | Lojas monitoradas, ordem, distância e se entregam no seu CEP. |
-| **Ajustes** | Tema, intervalo geral, tempo mínimo entre avisos, pausa dos avisos, alerta sonoro e volume, iniciar com o Windows, log em disco. |
+| **Ajustes** | Tema, intervalo geral, tempo mínimo entre avisos, repetição dos não confirmados, pausa dos avisos, alerta sonoro e volume, iniciar com o Windows, log em disco. |
 | **Estatísticas** | (ligue em Ajustes) Checagens por dia, erros e mudanças de preço em 1 semana, 15, 30 ou 90 dias. Clique numa coluna para ver só aquele dia; clique fora do gráfico para voltar. |
 | **Sobre** | Versão, atualizações, pastas, links e **Copiar informações** para relatar um problema. |
 
@@ -69,6 +74,9 @@ se os avisos estão pausados.
 - O app avisa no Windows quando o menor preço sobe ou cai, quando aparece uma campanha nova
   e quando o produto fica sem estoque em todas as lojas. Avisos próximos se juntam dentro
   do tempo mínimo definido em Ajustes.
+- **Repetição:** um aviso não confirmado aparece de novo após 1 hora, até 3 vezes, só enquanto
+  você usa o computador. Confirme clicando na notificação, no botão **Entendi** dela ou marcando
+  como lido na aba Avisos; fechar no X não confirma. Mude ou desligue em Ajustes.
 - **Pausar:** em Ajustes ou no menu do ícone da bandeja (1, 3, 6, 12 horas ou até religar).
 - **Alerta sonoro:** em Ajustes → **adicionar som…**, escolha um arquivo wav, mp3, ogg ou
   flac e dê um nome. O app guarda uma cópia na pasta `sons` dos dados; o × ao lado do nome

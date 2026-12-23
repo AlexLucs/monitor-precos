@@ -80,7 +80,7 @@ impl App {
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
                         for (nome, caminho, nota) in [
-                            ("Cópias do banco", pasta.join("copias"), "feitas antes de migrar ou apagar histórico; a de apagar fica 30 dias"),
+                            ("Cópias do banco", pasta.join("copias"), "uma por dia (ficam as 3 mais novas) e antes de migrar ou apagar histórico"),
                             ("Sons", pasta.join(crate::som::PASTA), "sons copiados para os alertas"),
                         ] {
                             ui.label(nome);

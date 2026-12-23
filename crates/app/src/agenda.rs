@@ -1,6 +1,7 @@
 //! Fase 5: agenda automatica. Uma thread so faz todas as checagens (agenda e "Checar
 //! agora"), entao nunca ha duas ao mesmo tempo. Depois de cada rodada mostra os avisos
-//! novos no Windows, juntando os que chegam dentro do tempo minimo entre avisos.
+//! novos no Windows, juntando os que chegam dentro do tempo minimo entre avisos, e repete
+//! os que nao foram confirmados. Entre as checagens faz tambem a copia diaria do banco.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -10,12 +11,16 @@ use std::time::Duration;
 use dados::{AvisoDb, Banco};
 
 use crate::checar::{Opcoes, checar};
-use crate::tela::formulario::{AVISO_PADRAO, INTERVALO_PADRAO};
+use crate::tela::formulario::{AVISO_PADRAO, INTERVALO_PADRAO, REPETIR_MIN, REPETIR_VEZES};
 
 /// Chaves na tabela meta.
 pub const META_INTERVALO: &str = "intervalo_geral_min";
 pub const META_AVISO: &str = "intervalo_avisos_min";
 pub const META_AVISOS_LIGADOS: &str = "avisos_ligados";
+/// Repetir os avisos nao confirmados ("0" = nao), depois de quantos minutos e quantas vezes.
+pub const META_REPETIR: &str = "avisos_repetir";
+pub const META_REPETIR_MIN: &str = "avisos_repetir_min";
+pub const META_REPETIR_VEZES: &str = "avisos_repetir_vezes";
 /// Avisos do Windows pausados ate (unix; "0" ou vazio = ligados). Gravado pela bandeja
 /// e pelos Ajustes; vale tambem depois de reiniciar o app.
 pub const META_PAUSA: &str = "avisos_pausados_ate";
@@ -65,6 +70,25 @@ const META_NOTIF_INICIO: &str = "notificacoes_desde";
 const PASSO: Duration = Duration::from_secs(30);
 /// Sem internet: espera antes de tentar de novo.
 const ESPERA_SEM_REDE: i64 = 5 * 60;
+/// Copia diaria: a partir desta hora do dia, com o app aberto ha este tempo (nao pesa no
+/// inicio); depois de uma falha, tenta de novo em 1 h.
+const COPIA_HORA: u32 = 3;
+const COPIA_APOS_ABRIR: i64 = 10 * 60;
+const COPIA_NOVA_TENTATIVA: i64 = 60 * 60;
+
+/// Dia da copia a fazer agora; None antes das 3h.
+fn dia_da_copia(agora: chrono::NaiveDateTime) -> Option<String> {
+    use chrono::Timelike;
+    (agora.hour() >= COPIA_HORA).then(|| agora.format("%Y-%m-%d").to_string())
+}
+
+/// Hora de repetir: algum aviso completou o tempo desde que apareceu (ou o relogio do
+/// computador voltou para antes disso). Uma repeticao leva todos os que faltam confirmar.
+fn vence_repeticao(mostrados: &[i64], minutos: i64, agora: i64) -> bool {
+    mostrados
+        .iter()
+        .any(|&m| agora < m || agora - m >= minutos * 60)
+}
 
 /// Deslocamento fixo do produto dentro do intervalo (FNV-1a do codigo de barras), para
 /// espalhar as checagens de forma previsivel.
@@ -150,6 +174,19 @@ pub fn resumo_notificacao(avisos: &[AvisoDb]) -> Option<(String, String)> {
             Some((titulo, linhas.join("\n")))
         }
     }
+}
+
+/// Notificacao com os avisos novos e os repetidos. So repetidos: o titulo diz "Lembrete".
+/// Um produto com aviso novo nao mostra tambem o antigo.
+pub fn montar_notificacao(novos: &[AvisoDb], repetidos: &[AvisoDb]) -> Option<(String, String)> {
+    // os novos no fim: o resumo mostra primeiro os ultimos
+    let juntos: Vec<AvisoDb> = repetidos.iter().chain(novos).cloned().collect();
+    let (t, c) = resumo_notificacao(&juntos)?;
+    Some(if novos.is_empty() {
+        (format!("Lembrete: {t}"), c)
+    } else {
+        (t, c)
+    })
 }
 
 fn unix(rfc: &str) -> Option<i64> {
@@ -333,11 +370,11 @@ pub struct Agenda {
 
 impl Agenda {
     /// Inicia a thread. `ao_evento` recebe o que a janela e a bandeja mostram;
-    /// `notificar` mostra a notificacao do Windows.
+    /// `notificar` mostra a notificacao do Windows (titulo, texto e ids dos avisos nela).
     pub fn iniciar(
         banco: PathBuf,
         ao_evento: impl Fn(Evento) + Send + 'static,
-        notificar: impl Fn(&str, &str) -> Result<(), String> + Send + 'static,
+        notificar: impl Fn(&str, &str, &[i64]) -> Result<(), String> + Send + 'static,
     ) -> Agenda {
         let (tx, rx) = channel();
         std::thread::spawn(move || rodar(banco, rx, ao_evento, notificar));
@@ -350,6 +387,9 @@ struct Estado {
     ultimo_aviso: i64,
     /// Ja avisou na tela que nao ha loja ativa.
     sem_loja: bool,
+    /// Copia diaria: nao antes disto (unix) e ultimo dia conferido.
+    copia_apos: i64,
+    copia_dia: Option<String>,
 }
 
 const SEM_LOJA: &str = "nenhuma loja ativa: escolha as lojas na aba Lojas";
@@ -359,12 +399,14 @@ fn rodar(
     banco: PathBuf,
     rx: Receiver<Pedido>,
     ao_evento: impl Fn(Evento),
-    notificar: impl Fn(&str, &str) -> Result<(), String>,
+    notificar: impl Fn(&str, &str, &[i64]) -> Result<(), String>,
 ) {
     let mut e = Estado {
         espera_ate: 0,
         ultimo_aviso: 0,
         sem_loja: false,
+        copia_apos: agora_unix() + COPIA_APOS_ABRIR,
+        copia_dia: None,
     };
     // avisos de antes da agenda existir (importados, fases 3 e 4) nao viram notificacao
     if let Ok(mut b) = Banco::abrir(&banco)
@@ -428,7 +470,7 @@ fn rodada(
     tudo: bool,
     extra: &[String],
     ao_evento: &impl Fn(Evento),
-    notificar: &impl Fn(&str, &str) -> Result<(), String>,
+    notificar: &impl Fn(&str, &str, &[i64]) -> Result<(), String>,
 ) -> Result<(), String> {
     let b = Banco::abrir(banco)?;
     let geral = num_meta(&b, META_INTERVALO, INTERVALO_PADRAO);
@@ -541,25 +583,13 @@ fn rodada(
     let mut b = Banco::abrir(banco)?;
     // avisos do Windows
     let agora = agora_unix();
-    let minimo = num_meta(&b, META_AVISO, AVISO_PADRAO) * 60;
-    let ligados = b.meta(META_AVISOS_LIGADOS)?.as_deref() != Some("0");
-    if agora - e.ultimo_aviso >= minimo {
-        let pend = b.avisos_pendentes()?;
-        if !pend.is_empty() {
-            if ligados
-                && agora >= pausa_gravada(&b)
-                && let Some((t, c)) = resumo_notificacao(&pend)
-            {
-                // o aviso continua na aba Avisos mesmo se o Windows recusar a notificacao
-                if let Err(m) = notificar(&t, &c) {
-                    crate::registro::erro(&format!("notificação do Windows: {m}"));
-                }
-                e.ultimo_aviso = agora;
-            }
-            let ids: Vec<i64> = pend.iter().map(|a| a.id).collect();
-            b.marcar_notificados(Some(&ids))?;
-        }
-    }
+    avisar(
+        &mut b,
+        e,
+        agora,
+        crate::sistema::usuario_presente,
+        notificar,
+    )?;
     let proxima = if tem_loja {
         proxima_vez(&itens, geral, &ultimas(&b)?, agora)
     } else {
@@ -569,7 +599,88 @@ fn rodada(
         proxima: proxima.map(|p| p.max(e.espera_ate)),
         nao_lidos: b.nao_lidos()?,
     });
+    copia_do_dia(&b, e, ao_evento);
     Ok(())
+}
+
+/// Mostra os avisos novos e, na hora de repetir, os que ninguem confirmou. A repeticao
+/// so acontece com alguem usando o computador: longe dele, espera sem gastar a vez.
+fn avisar(
+    b: &mut Banco,
+    e: &mut Estado,
+    agora: i64,
+    presente: impl Fn() -> bool,
+    notificar: &impl Fn(&str, &str, &[i64]) -> Result<(), String>,
+) -> Result<(), String> {
+    let minimo = num_meta(b, META_AVISO, AVISO_PADRAO) * 60;
+    if agora - e.ultimo_aviso < minimo {
+        return Ok(());
+    }
+    let ids = |v: &[AvisoDb]| v.iter().map(|a| a.id).collect::<Vec<i64>>();
+    let novos = b.avisos_pendentes()?;
+    let ligados = b.meta(META_AVISOS_LIGADOS)?.as_deref() != Some("0");
+    if !ligados || agora < pausa_gravada(b) {
+        // ficam so na aba Avisos
+        if !novos.is_empty() {
+            b.marcar_notificados(Some(&ids(&novos)))?;
+        }
+        return Ok(());
+    }
+    let mut repetidos: Vec<AvisoDb> = Vec::new();
+    if b.meta(META_REPETIR)?.as_deref() != Some("0") {
+        let (v, mostrados): (Vec<AvisoDb>, Vec<i64>) = b
+            .avisos_a_repetir(num_meta(b, META_REPETIR_VEZES, REPETIR_VEZES))?
+            .into_iter()
+            .unzip();
+        let minutos = num_meta(b, META_REPETIR_MIN, REPETIR_MIN);
+        if vence_repeticao(&mostrados, minutos, agora) && presente() {
+            repetidos = v;
+        }
+    }
+    let Some((t, c)) = montar_notificacao(&novos, &repetidos) else {
+        return Ok(());
+    };
+    let (novos, repetidos) = (ids(&novos), ids(&repetidos));
+    // gravado antes de mostrar: se o banco falhar, a notificacao nao se repete a cada 30 s
+    b.marcar_mostrados(&novos, &repetidos, agora)?;
+    e.ultimo_aviso = agora;
+    let todos: Vec<i64> = repetidos.into_iter().chain(novos).collect();
+    // o aviso continua na aba Avisos mesmo se o Windows recusar a notificacao
+    if let Err(m) = notificar(&t, &c, &todos) {
+        crate::registro::erro(&format!("notificação do Windows: {m}"));
+    }
+    Ok(())
+}
+
+/// Copia diaria do banco, entre uma checagem e outra. Uma falha nao atrapalha a agenda.
+fn copia_do_dia(b: &Banco, e: &mut Estado, ao_evento: &impl Fn(Evento)) {
+    let agora = agora_unix();
+    if agora < e.copia_apos {
+        return;
+    }
+    let Some(dia) = dia_da_copia(chrono::Local::now().naive_local()) else {
+        return;
+    };
+    if e.copia_dia.as_ref() == Some(&dia) {
+        return;
+    }
+    let inicio = std::time::Instant::now();
+    match b.copia_diaria(&dia) {
+        Ok(feita) => {
+            if feita {
+                crate::registro::gravar(
+                    "backup",
+                    &format!("{dia} em {:.1} s", inicio.elapsed().as_secs_f64()),
+                );
+            }
+            e.copia_dia = Some(dia);
+        }
+        Err(m) => {
+            crate::registro::erro(&m);
+            ao_evento(Evento::Recado(format!("{m}; tento de novo em 1 h")));
+            e.copia_apos = agora + COPIA_NOVA_TENTATIVA;
+        }
+    }
 }
 
 fn num_meta(b: &Banco, chave: &str, padrao: i64) -> i64 {
@@ -693,6 +804,142 @@ mod testes {
         assert_eq!(c, "P5: x\nP4: x\nP3: x\ne mais 3");
     }
 
+    #[test]
+    fn copia_so_a_partir_das_3h() {
+        let em = |h, m| {
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 23)
+                .and_then(|d| d.and_hms_opt(h, m, 0))
+                .expect("hora")
+        };
+        assert_eq!(dia_da_copia(em(2, 59)), None);
+        assert_eq!(dia_da_copia(em(3, 0)).as_deref(), Some("2026-12-23"));
+        assert_eq!(dia_da_copia(em(23, 59)).as_deref(), Some("2026-12-23"));
+    }
+
+    #[test]
+    fn lembrete_no_titulo_so_quando_nada_e_novo() {
+        let (a, b) = (av(1, "Café", "caiu"), av(2, "Leite", "subiu"));
+        let so = |v: Option<(String, String)>| v.expect("notificacao").0;
+        assert_eq!(montar_notificacao(&[], &[]), None);
+        assert_eq!(
+            so(montar_notificacao(&[], std::slice::from_ref(&a))),
+            "Lembrete: Café"
+        );
+        let (t, c) = montar_notificacao(&[b], &[a]).expect("os dois");
+        assert_eq!(t, "2 produtos com novidade");
+        assert_eq!(c, "Leite: subiu\nCafé: caiu", "novidade primeiro");
+    }
+
+    /// O exemplo combinado com o Leon: cafe as 14:00, leite as 14:40, ninguem confirma.
+    #[test]
+    fn repeticao_dos_avisos_ao_longo_do_dia() {
+        let mut b = Banco::em_memoria().unwrap();
+        for (bc, nome) in [("111", "cafe"), ("222", "leite")] {
+            b.adicionar_produto(
+                &dados::ProdutoDb {
+                    barcode: bc.into(),
+                    nome: nome.into(),
+                    medida: None,
+                    alvo: None,
+                    ativo: true,
+                },
+                None,
+            )
+            .unwrap();
+        }
+        fn novidade(b: &mut Banco, bc: &str) {
+            b.gravar_checagem(&dados::NovaChecagem {
+                inicio: "2026-12-23T14:00:00-03:00".into(),
+                fim: "2026-12-23T14:00:01-03:00".into(),
+                origem: dados::Origem::Agenda,
+                modo: String::new(),
+                pedidos: 0,
+                repetidos: 0,
+                erros: 0,
+                resultados: vec![dados::ResultadoGravar {
+                    barcode: bc.into(),
+                    motivo: "mudou".into(),
+                    avisos: vec![dados::AvisoGravar {
+                        tipo: "preco".into(),
+                        anterior: Some(1000),
+                        novo: Some(900),
+                        texto: "x".into(),
+                    }],
+                    ..Default::default()
+                }],
+            })
+            .unwrap();
+        }
+        let mut e = Estado {
+            espera_ate: 0,
+            ultimo_aviso: 0,
+            sem_loja: false,
+            copia_apos: 0,
+            copia_dia: None,
+        };
+        let vistas = std::cell::RefCell::new(Vec::<(String, Vec<i64>)>::new());
+        let hm = |h: i64, m: i64| 1_800_000_000 + h * 3600 + m * 60;
+        let passo = |b: &mut Banco, e: &mut Estado, quando: i64, presente: bool| {
+            vistas.borrow_mut().clear();
+            avisar(
+                b,
+                e,
+                quando,
+                || presente,
+                &|t: &str, _: &str, ids: &[i64]| {
+                    vistas.borrow_mut().push((t.to_string(), ids.to_vec()));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            vistas.borrow().first().cloned().unwrap_or_default()
+        };
+        let nada = (String::new(), vec![]);
+        novidade(&mut b, "111");
+        // o primeiro aviso nao depende de ter alguem no computador
+        assert_eq!(
+            passo(&mut b, &mut e, hm(14, 0), false),
+            ("cafe".into(), vec![1])
+        );
+        assert_eq!(passo(&mut b, &mut e, hm(14, 30), true), nada);
+        novidade(&mut b, "222");
+        assert_eq!(
+            passo(&mut b, &mut e, hm(14, 40), true),
+            ("leite".into(), vec![2])
+        );
+        let os_dois = ("Lembrete: 2 produtos com novidade".to_string(), vec![1, 2]);
+        assert_eq!(passo(&mut b, &mut e, hm(15, 0), true), os_dois);
+        assert_eq!(passo(&mut b, &mut e, hm(16, 0), false), nada, "longe do PC");
+        assert_eq!(passo(&mut b, &mut e, hm(16, 25), true), os_dois);
+        // pausado: espera, sem gastar a vez
+        b.gravar_meta(META_PAUSA, &hm(18, 0).to_string()).unwrap();
+        assert_eq!(passo(&mut b, &mut e, hm(17, 25), true), nada);
+        // app reiniciado: a contagem esta no banco
+        e.ultimo_aviso = 0;
+        assert_eq!(passo(&mut b, &mut e, hm(18, 0), true), os_dois);
+        assert_eq!(
+            passo(&mut b, &mut e, hm(23, 0), true),
+            nada,
+            "acabaram as 3"
+        );
+        assert_eq!(b.nao_lidos().unwrap(), 2);
+        // o preco muda de novo: contagem nova; desligado, nao repete; Entendi encerra
+        novidade(&mut b, "111");
+        assert_eq!(
+            passo(&mut b, &mut e, hm(24, 0), true),
+            ("cafe".into(), vec![3])
+        );
+        b.gravar_meta(META_REPETIR, "0").unwrap();
+        assert_eq!(passo(&mut b, &mut e, hm(25, 0), true), nada);
+        b.gravar_meta(META_REPETIR, "1").unwrap();
+        assert_eq!(
+            passo(&mut b, &mut e, hm(25, 0), true),
+            ("Lembrete: cafe".into(), vec![3])
+        );
+        b.confirmar_avisos(&[3]).unwrap();
+        assert_eq!(passo(&mut b, &mut e, hm(27, 0), true), nada);
+    }
+
     /// Roda "Checar agora" uma vez e devolve os eventos ate a agenda parar.
     fn eventos_de_checar_agora(preparar: impl FnOnce(&mut Banco)) -> (PathBuf, Vec<String>) {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -716,7 +963,7 @@ mod testes {
                     Evento::Situacao { proxima, .. } => format!("proxima {}", proxima.is_some()),
                 })
             },
-            |_, _| Ok(()),
+            |_, _, _| Ok(()),
         );
         (arq, eventos.into_inner())
     }
@@ -786,7 +1033,7 @@ mod testes {
                 Evento::Checando(false) => n.borrow_mut().1 = true,
                 _ => {}
             },
-            |_, _| Ok(()),
+            |_, _, _| Ok(()),
         );
         assert_eq!(*n.borrow(), (2, true));
         let _ = std::fs::remove_file(&arq);

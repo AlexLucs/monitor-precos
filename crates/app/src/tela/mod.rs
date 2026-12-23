@@ -171,6 +171,16 @@ fn lugar(geometria: &str) -> (f32, f32) {
         .map_or((80.0, 60.0), |g| (g.x, g.y))
 }
 
+/// Clique na notificacao ou no "Entendi": estes avisos param de se repetir.
+fn confirmar_avisos(banco: PathBuf, ids: Vec<i64>) {
+    std::thread::spawn(move || {
+        match Banco::abrir(&banco).and_then(|mut b| b.confirmar_avisos(&ids)) {
+            Ok(()) => crate::registro::gravar("avisos", &format!("{} confirmados", ids.len())),
+            Err(e) => crate::registro::erro(&format!("confirmar avisos: {e}")),
+        }
+    });
+}
+
 /// Inicio do periodo da vitrine (minigraficos de 30 dias).
 const DIAS_VITRINE: i64 = 30;
 
@@ -196,16 +206,22 @@ impl App {
         }
         let (tx_a, ctx_a) = (tx.clone(), cc.egui_ctx.clone());
         let (tx_n, ctx_n) = (tx.clone(), cc.egui_ctx.clone());
+        let banco_n = banco.clone();
         let agenda = Agenda::iniciar(
             banco.clone(),
             move |e| {
                 let _ = tx_a.send(Msg::Agenda(e));
                 ctx_a.request_repaint();
             },
-            move |t, c| {
+            move |t, c, ids| {
                 crate::som::tocar(&crate::som::atual());
                 let (tx, ctx) = (tx_n.clone(), ctx_n.clone());
-                sistema::notificar(t, c, move || {
+                let (banco, ids) = (banco_n.clone(), ids.to_vec());
+                sistema::notificar(t, c, Some("Entendi"), move |botao| {
+                    confirmar_avisos(banco.clone(), ids.clone());
+                    if botao {
+                        return;
+                    }
                     let _ = tx.send(Msg::AbrirAvisos);
                     sistema::mostrar(janela);
                     ctx.request_repaint();
