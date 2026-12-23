@@ -119,4 +119,12 @@ UPDATE produtos SET ultima_checagem = (
     WHERE r.barcode = produtos.barcode AND r.motivo != 'sem_dados'
     ORDER BY c.inicio DESC, c.id DESC LIMIT 1);
 "#,
+    // 4 (0.6.0): repeticao dos avisos nao confirmados. mostrado_em (unix) vazio = nunca
+    // repete: vale para os avisos anteriores e para os que chegam com os avisos pausados
+    r#"
+ALTER TABLE avisos ADD COLUMN confirmado INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE avisos ADD COLUMN repeticoes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE avisos ADD COLUMN mostrado_em INTEGER;
+CREATE INDEX avisos_barcode ON avisos (barcode, checagem);
+"#,
 ];

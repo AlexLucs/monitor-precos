@@ -45,6 +45,9 @@ pub const INTERVALO_MIN: i64 = 5;
 pub const INTERVALO_MAX: i64 = 30 * 24 * 60;
 /// Tempo minimo padrao entre avisos do Windows (minutos).
 pub const AVISO_PADRAO: i64 = 15;
+/// Repeticao dos avisos nao confirmados: depois de quantos minutos e quantas vezes.
+pub const REPETIR_MIN: i64 = 60;
+pub const REPETIR_VEZES: i64 = 3;
 
 /// Preco em reais digitado pelo usuario: "3,50", "3.50", "1.249,90", "1,249.90", "R$ 7".
 /// Vazio = sem alvo (Ok(None)).

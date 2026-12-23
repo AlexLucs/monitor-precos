@@ -298,6 +298,21 @@ const COPIAS_MANTIDAS: usize = 3;
 const MOTIVO_APAGAR: &str = "antes-de-apagar";
 const COPIAS_DIAS: u128 = 30;
 
+/// Copias diarias: prefixo do nome (seguido da data, "2026-12-23") e quantas ficam.
+const PREFIXO_DIARIA: &str = "copia-diaria-";
+const DIARIAS_MANTIDAS: usize = 3;
+
+/// Data de um arquivo de copia diaria; None para qualquer outro nome.
+fn data_da_diaria(nome: &str) -> Option<&str> {
+    let d = nome.strip_prefix(PREFIXO_DIARIA)?.strip_suffix(".db")?;
+    let certo = d.len() == 10
+        && d.bytes().enumerate().all(|(i, c)| match i {
+            4 | 7 => c == b'-',
+            _ => c.is_ascii_digit(),
+        });
+    certo.then_some(d)
+}
+
 /// Quais copias saem, dados os horarios (ms desde 1970) da mais nova para a mais antiga.
 fn copias_a_apagar(motivo: &str, novas_primeiro: &[u128], agora: u128) -> usize {
     let limite = agora.saturating_sub(COPIAS_DIAS * 24 * 3600 * 1000);
@@ -446,6 +461,64 @@ impl Banco {
             let _ = std::fs::remove_file(p);
         }
         Ok(Some(destino))
+    }
+
+    /// Copia do dia ("2026-12-23") em `copias/`. Devolve false se ela ja existe (ou se o
+    /// banco esta em memoria). E escrita com outro nome e so recebe o definitivo quando esta
+    /// completa; so entao as diarias mais antigas saem. As outras copias nao sao tocadas.
+    pub fn copia_diaria(&self, dia: &str) -> Res<bool> {
+        let Some(caminho) = &self.caminho else {
+            return Ok(false);
+        };
+        let nome = format!("{PREFIXO_DIARIA}{dia}.db");
+        if data_da_diaria(&nome).is_none() {
+            return Err(format!("backup diário: data inválida ({dia})"));
+        }
+        let pasta = caminho
+            .parent()
+            .map(|p| p.join("copias"))
+            .unwrap_or_else(|| std::path::PathBuf::from("copias"));
+        let destino = pasta.join(&nome);
+        if destino.exists() {
+            return Ok(false);
+        }
+        let falha = |e: String| format!("backup diário: {e}");
+        std::fs::create_dir_all(&pasta).map_err(|e| falha(format!("{}: {e}", pasta.display())))?;
+        // sobra de uma tentativa interrompida
+        let parcial = pasta.join("copia-diaria.parcial");
+        if parcial.exists() {
+            std::fs::remove_file(&parcial).map_err(|e| falha(e.to_string()))?;
+        }
+        let feita = self
+            .con
+            .execute("VACUUM INTO ?1", [parcial.to_string_lossy().as_ref()])
+            .map_err(|e| e.to_string())
+            .and_then(|_| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&parcial)
+                    .and_then(|f| f.sync_all())
+                    .and_then(|_| std::fs::rename(&parcial, &destino))
+                    .map_err(|e| e.to_string())
+            });
+        if let Err(e) = feita {
+            let _ = std::fs::remove_file(&parcial);
+            return Err(falha(e));
+        }
+        let mut diarias: Vec<String> = std::fs::read_dir(&pasta)
+            .map(|l| {
+                l.flatten()
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter(|n| data_da_diaria(n).is_some())
+                    .collect()
+            })
+            .unwrap_or_default();
+        // a data no nome ja ordena
+        diarias.sort_unstable_by(|a, b| b.cmp(a));
+        for n in diarias.iter().skip(DIARIAS_MANTIDAS) {
+            let _ = std::fs::remove_file(pasta.join(n));
+        }
+        Ok(true)
     }
 
     pub fn versao(&self) -> Res<usize> {
@@ -1347,6 +1420,66 @@ impl Banco {
             .map_err(erro)
     }
 
+    /// Avisos ja mostrados no Windows que ainda podem se repetir, com o horario (unix) em que
+    /// apareceram por ultimo, mais antigos primeiro. Ficam de fora os lidos, os confirmados,
+    /// os que ja se repetiram `vezes` vezes, os de produto removido e os superados por
+    /// uma novidade mais recente do mesmo produto.
+    pub fn avisos_a_repetir(&self, vezes: i64) -> Res<Vec<(AvisoDb, i64)>> {
+        let mut s = self
+            .con
+            .prepare(
+                "SELECT a.id, a.barcode, p.nome, a.quando, a.tipo, a.anterior, a.novo, a.texto,
+                        a.lido, a.mostrado_em
+                 FROM avisos a JOIN produtos p ON p.barcode = a.barcode
+                 WHERE a.lido = 0 AND a.confirmado = 0 AND a.mostrado_em IS NOT NULL
+                   AND a.repeticoes < ?1 AND p.removido = 0
+                   AND NOT EXISTS (SELECT 1 FROM avisos n
+                                   WHERE n.barcode = a.barcode AND n.checagem > a.checagem)
+                 ORDER BY a.id",
+            )
+            .map_err(erro)?;
+        s.query_map([vezes], |r| Ok((ler_aviso(r)?, r.get(9)?)))
+            .map_err(erro)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(erro)
+    }
+
+    /// Registra uma notificacao que apareceu em `agora` (unix): avisos novos comecam a
+    /// contagem; repetidos gastam uma repeticao.
+    pub fn marcar_mostrados(&mut self, novos: &[i64], repetidos: &[i64], agora: i64) -> Res<()> {
+        let t = self.escrita()?;
+        for (ids, sql) in [
+            (
+                novos,
+                "UPDATE avisos SET notificado = 1, mostrado_em = ?2 WHERE id = ?1",
+            ),
+            (
+                repetidos,
+                "UPDATE avisos SET repeticoes = repeticoes + 1, mostrado_em = ?2 WHERE id = ?1",
+            ),
+        ] {
+            let mut s = t.prepare(sql).map_err(erro)?;
+            for id in ids {
+                s.execute([*id, agora]).map_err(erro)?;
+            }
+        }
+        t.commit().map_err(erro)
+    }
+
+    /// Avisos confirmados na notificacao: param de se repetir, mas seguem nao lidos.
+    pub fn confirmar_avisos(&mut self, ids: &[i64]) -> Res<()> {
+        let t = self.escrita()?;
+        {
+            let mut s = t
+                .prepare("UPDATE avisos SET confirmado = 1 WHERE id = ?1")
+                .map_err(erro)?;
+            for id in ids {
+                s.execute([id]).map_err(erro)?;
+            }
+        }
+        t.commit().map_err(erro)
+    }
+
     /// Marca avisos como mostrados no Windows (uma transacao); None = todos.
     pub fn marcar_notificados(&mut self, ids: Option<&[i64]>) -> Res<()> {
         let t = self.escrita()?;
@@ -2112,6 +2245,177 @@ mod testes {
         assert_eq!(b.avisos_pendentes().expect("p").len(), 1);
         b.marcar_notificados(None).expect("todos");
         assert!(b.avisos_pendentes().expect("p").is_empty());
+    }
+
+    /// Uma checagem com um aviso para cada produto dado; devolve os ids, na ordem.
+    fn avisar(b: &mut Banco, bcs: &[&str]) -> Vec<i64> {
+        let r = bcs
+            .iter()
+            .map(|bc| ResultadoGravar {
+                barcode: (*bc).into(),
+                motivo: "mudou".into(),
+                avisos: vec![AvisoGravar {
+                    tipo: "preco".into(),
+                    anterior: Some(100),
+                    novo: Some(90),
+                    texto: "x".into(),
+                }],
+                ..ResultadoGravar::default()
+            })
+            .collect();
+        b.gravar_checagem(&checagem(r)).expect("grava");
+        let mut ids: Vec<i64> = b
+            .avisos_pendentes()
+            .expect("p")
+            .iter()
+            .map(|a| a.id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    #[test]
+    fn repetir_so_o_que_apareceu_e_nao_foi_confirmado() {
+        let mut b = Banco::em_memoria().expect("banco");
+        com_produtos(&mut b, &["1", "2", "3", "4", "5"]);
+        let ids = avisar(&mut b, &["1", "2", "3", "4", "5"]);
+        let repetir = |b: &Banco, vezes| -> Vec<(i64, i64)> {
+            b.avisos_a_repetir(vezes)
+                .expect("r")
+                .into_iter()
+                .map(|(a, em)| (a.id, em))
+                .collect()
+        };
+        assert!(repetir(&b, 3).is_empty(), "nunca apareceu");
+        b.marcar_mostrados(&ids[..4], &[], 1000).expect("mostra");
+        // chegou com os avisos pausados: nao aparece nem se repete
+        b.marcar_notificados(Some(&ids[4..])).expect("pausado");
+        assert!(b.avisos_pendentes().expect("p").is_empty());
+        assert_eq!(repetir(&b, 3).len(), 4);
+        b.confirmar_avisos(&ids[..1]).expect("entendi");
+        b.marcar_lido(Some(ids[1])).expect("lido");
+        b.remover_produto("3", false).expect("remove");
+        assert_eq!(repetir(&b, 3), [(ids[3], 1000)]);
+        assert_eq!(
+            b.nao_lidos().expect("n"),
+            4,
+            "confirmar nao marca como lido"
+        );
+        // cada repeticao conta
+        b.marcar_mostrados(&[], &[ids[3]], 2000).expect("1");
+        assert_eq!(repetir(&b, 3), [(ids[3], 2000)]);
+        b.marcar_mostrados(&[], &[ids[3]], 3000).expect("2");
+        assert!(repetir(&b, 2).is_empty(), "limite");
+        assert_eq!(repetir(&b, 3).len(), 1);
+    }
+
+    #[test]
+    fn novidade_do_mesmo_produto_para_a_repeticao_da_anterior() {
+        let mut b = Banco::em_memoria().expect("banco");
+        com_produtos(&mut b, &["1", "2"]);
+        let velhos = avisar(&mut b, &["1", "2"]);
+        b.marcar_mostrados(&velhos, &[], 1000).expect("mostra");
+        b.marcar_mostrados(&[], &velhos, 2000).expect("repete");
+        let novo = avisar(&mut b, &["1"]);
+        b.marcar_mostrados(&novo, &[], 3000).expect("mostra");
+        let r = b.avisos_a_repetir(1).expect("r");
+        assert_eq!(
+            r.iter().map(|(a, em)| (a.id, *em)).collect::<Vec<_>>(),
+            [(novo[0], 3000)],
+            "contagem nova; o 2 ja chegou ao limite"
+        );
+    }
+
+    #[test]
+    fn migracao_4_nao_repete_avisos_antigos() {
+        let pasta = std::env::temp_dir().join(format!("dados-m4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        std::fs::create_dir_all(&pasta).expect("pasta");
+        let arq = pasta.join("m.db");
+        {
+            let c = Connection::open(&arq).expect("antigo");
+            for m in &MIGRACOES[..3] {
+                c.execute_batch(m).expect("esquema");
+            }
+            c.execute_batch(
+                "CREATE TABLE meta (chave TEXT PRIMARY KEY, valor TEXT);
+                 INSERT INTO meta VALUES ('versao', '3');
+                 INSERT INTO produtos (barcode, nome) VALUES ('1', 'A');
+                 INSERT INTO checagens (id, inicio, fim, origem) VALUES (1, 'a', 'b', 'agenda');
+                 INSERT INTO avisos (checagem, barcode, quando, tipo, texto, notificado) VALUES
+                    (1, '1', 'a', 'preco', 'visto', 1), (1, '1', 'a', 'preco', 'novo', 0);",
+            )
+            .expect("dados");
+        }
+        let b = Banco::abrir(&arq).expect("migra");
+        assert_eq!(b.versao().expect("v"), MIGRACOES.len());
+        assert!(b.avisos_a_repetir(3).expect("r").is_empty());
+        assert_eq!(b.nao_lidos().expect("n"), 2, "nada se perde");
+        assert_eq!(b.avisos_pendentes().expect("p").len(), 1);
+        drop(b);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn copia_diaria_guarda_as_tres_mais_novas() {
+        let pasta = std::env::temp_dir().join(format!("dados-diaria-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        let copias = pasta.join("copias");
+        std::fs::create_dir_all(&copias).expect("pasta");
+        // arquivos que nao sao diarias (ou nao sao do app) nunca saem
+        let outros = [
+            "copia-antes-de-apagar-1.db",
+            "copia-antes-esquema-4-1.db",
+            "copia-diaria-minha.db",
+        ];
+        for n in outros {
+            std::fs::write(copias.join(n), b"x").expect("outro");
+        }
+        std::fs::write(copias.join("copia-diaria.parcial"), b"lixo").expect("sobra");
+        let mut b = Banco::abrir(&pasta.join("m.db")).expect("banco");
+        com_produtos(&mut b, &["1"]);
+        for d in ["2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02"] {
+            assert!(b.copia_diaria(d).expect("copia"));
+        }
+        assert!(!b.copia_diaria("2027-01-02").expect("ja feita"));
+        assert!(b.copia_diaria("../x").is_err());
+        let mut nomes: Vec<String> = std::fs::read_dir(&copias)
+            .expect("lista")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        nomes.sort();
+        let mut espera: Vec<String> = outros.iter().map(|n| n.to_string()).collect();
+        for d in ["2026-12-31", "2027-01-01", "2027-01-02"] {
+            espera.push(format!("copia-diaria-{d}.db"));
+        }
+        espera.sort();
+        assert_eq!(nomes, espera);
+        // a copia abre e tem os dados
+        let c = Banco::abrir(&copias.join("copia-diaria-2027-01-02.db")).expect("abre");
+        assert_eq!(c.contar("produtos").expect("n"), 1);
+        drop((b, c));
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn copia_diaria_que_falha_nao_apaga_as_antigas() {
+        let pasta = std::env::temp_dir().join(format!("dados-diaria-f-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        let b = Banco::abrir(&pasta.join("m.db")).expect("banco");
+        for d in ["2026-12-20", "2026-12-21", "2026-12-22"] {
+            assert!(b.copia_diaria(d).expect("copia"));
+        }
+        // uma pasta no lugar do arquivo parcial impede a copia
+        let copias = pasta.join("copias");
+        std::fs::create_dir(copias.join("copia-diaria.parcial")).expect("trava");
+        assert!(b.copia_diaria("2026-12-23").is_err());
+        for d in ["2026-12-20", "2026-12-21", "2026-12-22"] {
+            assert!(copias.join(format!("copia-diaria-{d}.db")).exists(), "{d}");
+        }
+        assert!(!copias.join("copia-diaria-2026-12-23.db").exists());
+        drop(b);
+        let _ = std::fs::remove_dir_all(&pasta);
     }
 
     #[test]

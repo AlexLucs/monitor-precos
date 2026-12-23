@@ -13,8 +13,8 @@ use mateus::http::Cliente;
 use nucleo::valores::{normalizar, reais};
 
 use super::formulario::{
-    AVISO_PADRAO, INTERVALO_PADRAO, Tempo, UnidadeTempo, ler_medida, ler_preco, nome_limpo,
-    texto_intervalo, texto_medida, texto_preco, validar_intervalo,
+    AVISO_PADRAO, INTERVALO_PADRAO, REPETIR_MIN, REPETIR_VEZES, Tempo, UnidadeTempo, ler_medida,
+    ler_preco, nome_limpo, texto_intervalo, texto_medida, texto_preco, validar_intervalo,
 };
 use super::tema::{AZUL, Paleta, Tema, VERDE, VERMELHO, negrito};
 use super::{Aba, App, Msg};
@@ -25,7 +25,9 @@ const COL_AJUSTES: f32 = 200.0;
 /// Chaves dos ajustes na tabela meta.
 pub const META_TEMA: &str = "tema";
 pub const META_CEP: &str = "cep";
-pub use crate::agenda::{META_AVISO, META_INTERVALO};
+pub use crate::agenda::{
+    META_AVISO, META_INTERVALO, META_REPETIR, META_REPETIR_MIN, META_REPETIR_VEZES,
+};
 pub const META_FECHAR: &str = "fechar_para_bandeja";
 pub const META_AVISOS_LIGADOS: &str = crate::agenda::META_AVISOS_LIGADOS;
 /// Marca que o "iniciar com o Windows" padrao (ligado) ja foi aplicado uma vez.
@@ -43,6 +45,9 @@ pub struct Ajustes {
     pub aviso: i64,
     pub fechar: bool,
     pub avisos_ligados: bool,
+    pub repetir: bool,
+    pub repetir_min: i64,
+    pub repetir_vezes: i64,
     pub inicio_configurado: bool,
     pub procurar: bool,
 }
@@ -113,6 +118,8 @@ pub(in crate::tela) struct SomNovo {
     copiando: bool,
 }
 
+type Tempos = (i64, i64, i64, i64);
+
 #[derive(Default)]
 pub struct Gerenciar {
     som_novo: Option<SomNovo>,
@@ -149,11 +156,15 @@ pub struct Gerenciar {
     cep_salvo: Option<String>,
     intervalo: Tempo,
     aviso: Tempo,
+    repetir: bool,
+    repetir_apos: Tempo,
+    repetir_vezes: i64,
     erro_ajustes: Option<String>,
     pub fechar_bandeja: bool,
     /// Ajustes de tempo: ultimo valor salvo, ultimo visto e quando mudou.
-    salvo: (i64, i64),
-    visto: (i64, i64),
+    /// (intervalo, tempo entre avisos, repetir apos, vezes).
+    salvo: Tempos,
+    visto: Tempos,
     mudou_em: f64,
     msg_em: Option<f64>,
     pub novidade: Option<Novidade>,
@@ -194,6 +205,9 @@ fn ler_dados(banco: &Path) -> Result<Dados, String> {
             aviso: num(META_AVISO, AVISO_PADRAO)?,
             fechar: b.meta(META_FECHAR)?.as_deref() != Some("0"),
             avisos_ligados: b.meta(META_AVISOS_LIGADOS)?.as_deref() != Some("0"),
+            repetir: b.meta(META_REPETIR)?.as_deref() != Some("0"),
+            repetir_min: num(META_REPETIR_MIN, REPETIR_MIN)?,
+            repetir_vezes: num(META_REPETIR_VEZES, REPETIR_VEZES)?,
             inicio_configurado: b.meta(META_INICIO)?.is_some(),
             procurar: b.meta(META_PROCURAR)?.as_deref() != Some("0"),
         },
@@ -366,12 +380,20 @@ impl App {
                     g.cep = d.ajustes.cep.unwrap_or_default();
                     g.intervalo = Tempo::de_min(d.ajustes.intervalo);
                     g.aviso = Tempo::de_min(d.ajustes.aviso);
-                    g.salvo = (d.ajustes.intervalo, d.ajustes.aviso);
+                    g.repetir_apos = Tempo::de_min(d.ajustes.repetir_min);
+                    g.repetir_vezes = d.ajustes.repetir_vezes;
+                    g.salvo = (
+                        d.ajustes.intervalo,
+                        d.ajustes.aviso,
+                        d.ajustes.repetir_min,
+                        d.ajustes.repetir_vezes,
+                    );
                     g.visto = g.salvo;
                 }
                 g.fechar_bandeja = d.ajustes.fechar;
                 g.procurar_auto = d.ajustes.procurar;
                 g.avisos_ligados = d.ajustes.avisos_ligados;
+                g.repetir = d.ajustes.repetir;
                 if !g.carregado {
                     // padrao: iniciar com o Windows ligado, aplicado so na primeira vez
                     if !d.ajustes.inicio_configurado && cfg!(windows) {
@@ -481,7 +503,8 @@ impl App {
                                     "Monitor de Preços {} — abra a aba Sobre para atualizar",
                                     n.versao
                                 ),
-                                || {},
+                                None,
+                                |_| {},
                             );
                             if let Err(e) = r {
                                 crate::registro::erro(&format!("notificação do Windows: {e}"));

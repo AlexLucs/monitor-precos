@@ -202,10 +202,13 @@ mod win {
         }
     }
 
+    /// Notificacao do Windows, com um botao opcional abaixo do texto. `ao_clicar` recebe
+    /// true quando o clique foi no botao e false quando foi na propria notificacao.
     pub fn notificar(
         titulo: &str,
         texto: &str,
-        ao_clicar: impl Fn() + Send + 'static,
+        botao: Option<&str>,
+        ao_clicar: impl Fn(bool) + Send + 'static,
     ) -> Result<(), String> {
         use tauri_winrt_notification::Toast;
         // instalado: identidade do atalho do Iniciar (nome e icone do app na notificacao)
@@ -214,15 +217,34 @@ mod win {
         } else {
             Toast::POWERSHELL_APP_ID
         };
-        Toast::new(id)
-            .title(titulo)
-            .text1(texto)
-            .on_activated(move |_| {
-                ao_clicar();
-                Ok(())
-            })
-            .show()
-            .map_err(|e| e.to_string())
+        const BOTAO: &str = "botao";
+        let mut t = Toast::new(id).title(titulo).text1(texto);
+        if let Some(b) = botao {
+            t = t.add_button(b, BOTAO);
+        }
+        t.on_activated(move |acao| {
+            ao_clicar(acao.as_deref() == Some(BOTAO));
+            Ok(())
+        })
+        .show()
+        .map_err(|e| e.to_string())
+    }
+
+    /// Teclado ou mouse usado nos ultimos 5 minutos. Se o Windows nao responder, true.
+    pub fn usuario_presente() -> bool {
+        use windows_sys::Win32::System::SystemInformation::GetTickCount;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        let mut i = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: estrutura local com o tamanho preenchido, valida durante a chamada
+        if unsafe { GetLastInputInfo(&mut i) } == 0 {
+            return true;
+        }
+        // SAFETY: so consulta. O contador de 32 bits da a volta a cada 49 dias
+        let parado = unsafe { GetTickCount() }.wrapping_sub(i.dwTime);
+        parado < super::OCIOSO_MS
     }
 
     /// Instalado: o processo usa a mesma identidade do atalho (agrupa na barra de tarefas).
@@ -382,10 +404,14 @@ mod win {
     pub fn notificar(
         titulo: &str,
         texto: &str,
-        _: impl Fn() + Send + 'static,
+        _: Option<&str>,
+        _: impl Fn(bool) + Send + 'static,
     ) -> Result<(), String> {
         eprintln!("[aviso] {titulo}: {texto}");
         Ok(())
+    }
+    pub fn usuario_presente() -> bool {
+        true
     }
     pub fn app_aberto() -> bool {
         false
@@ -425,6 +451,10 @@ mod win {
 /// Avisos pausados ate (unix); 0 = ligados; i64::MAX = ate religar.
 pub static PAUSA_ATE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
+/// Sem teclado nem mouse por este tempo: ninguem no computador.
+#[cfg(windows)]
+const OCIOSO_MS: u32 = 5 * 60 * 1000;
+
 pub fn pausado(agora: i64) -> bool {
     let p = PAUSA_ATE.load(std::sync::atomic::Ordering::SeqCst);
     p > 0 && agora < p
@@ -437,7 +467,8 @@ pub static MAXIMIZAR_AO_MOSTRAR: std::sync::atomic::AtomicBool =
 
 pub use win::{
     abrir_pasta, abrir_url, app_aberto, cabe_na_tela, definir_identidade, definir_inicio,
-    escolher_arquivo, esconder, inicia_com_windows, janela, mensagem, mostrar, notificar, visivel,
+    escolher_arquivo, esconder, inicia_com_windows, janela, mensagem, mostrar, notificar,
+    usuario_presente, visivel,
 };
 
 /// Pasta Downloads do usuario (sugestao para exportar).
