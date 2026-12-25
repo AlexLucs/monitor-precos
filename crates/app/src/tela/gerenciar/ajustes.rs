@@ -1,6 +1,7 @@
 //! Aba Ajustes: tema, tempos, avisos, som, inicio com o Windows e atualizacoes.
 
 use super::*;
+use crate::tela::pecas;
 
 /// Maximo de repeticoes de um aviso e tempo entre elas (5 min a 1 dia).
 const REPETIR_MAX: i64 = 10;
@@ -8,17 +9,18 @@ const REPETIR_FAIXA: std::ops::RangeInclusive<i64> = 5..=1440;
 
 impl App {
     /// Estado da pausa (a mesma da bandeja) e como pausar ou religar.
-    pub(in crate::tela) fn linha_pausa(&mut self, ui: &mut egui::Ui) {
+    pub(in crate::tela) fn linha_pausa(&mut self, ui: &mut egui::Ui, p: &Paleta) {
         let agora = chrono::Local::now().timestamp();
         let ate = crate::sistema::PAUSA_ATE.load(std::sync::atomic::Ordering::SeqCst);
         let pausado = crate::sistema::pausado(agora);
         let mut novo: Option<i64> = None;
-        ui.horizontal(|ui| {
+        let dica = if pausado {
+            format!("Avisos {}", crate::agenda::texto_pausa(ate))
+        } else {
+            "a mesma pausa do menu da bandeja".into()
+        };
+        pecas::ajuste(ui, p, "Pausar avisos", &dica, |ui| {
             if pausado {
-                ui.label(
-                    RichText::new(format!("avisos {}", crate::agenda::texto_pausa(ate)))
-                        .color(super::super::tema::LARANJA),
-                );
                 if ui.button("Ligar avisos").clicked() {
                     novo = Some(0);
                 }
@@ -26,14 +28,18 @@ impl App {
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_secs(30));
                 }
-            } else {
-                ui.label("pausar por");
-                for (h, t) in crate::sistema::PAUSAS {
-                    if ui.button(t).clicked() {
-                        novo = Some(h.map_or(i64::MAX, |h| agora + h * 3600));
-                    }
-                }
+                return;
             }
+            egui::ComboBox::from_id_salt("pausa")
+                .width(120.0)
+                .selected_text("Pausar por…")
+                .show_ui(ui, |ui| {
+                    for (h, t) in crate::sistema::PAUSAS {
+                        if ui.selectable_label(false, t).clicked() {
+                            novo = Some(h.map_or(i64::MAX, |h| agora + h * 3600));
+                        }
+                    }
+                });
         });
         if let Some(n) = novo {
             crate::agenda::definir_pausa(&self.banco, n);
@@ -53,7 +59,12 @@ impl App {
 
     /// Escolha do alerta sonoro: desligado, beep do Windows ou um som guardado na
     /// pasta dos dados (copia feita ao adicionar), com volume.
-    pub(in crate::tela) fn linha_som(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    pub(in crate::tela) fn linha_som(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &Paleta,
+    ) {
         use crate::som::{EXTENSOES, META_VOLUME, Som};
         let atual = crate::som::atual();
         let pasta = self.pasta_sons();
@@ -64,7 +75,8 @@ impl App {
             .map(|d| d.sons.clone())
             .unwrap_or_default();
         let mut novo: Option<Som> = None;
-        ui.horizontal(|ui| {
+        let dica = "toca junto com os avisos do Windows";
+        pecas::ajuste(ui, p, "Som do alerta", dica, |ui| {
             let texto = match &atual {
                 Som::Desligado => "desligado".to_string(),
                 Som::Beep => "beep do Windows".to_string(),
@@ -75,7 +87,8 @@ impl App {
             };
             egui::ComboBox::from_id_salt("som")
                 .selected_text(texto)
-                .width(220.0)
+                .width(170.0)
+                .truncate()
                 .show_ui(ui, |ui| {
                     if ui
                         .selectable_label(atual == Som::Desligado, "desligado")
@@ -108,7 +121,7 @@ impl App {
                                 crate::som::tocar(&Som::Arquivo(arq.clone()));
                             }
                             if ui
-                                .small_button(RichText::new("×").color(VERMELHO))
+                                .small_button(RichText::new("×").color(p.vermelho))
                                 .on_hover_text("remover este som")
                                 .clicked()
                             {
@@ -150,8 +163,8 @@ impl App {
             {
                 crate::som::tocar(&atual);
             }
-            ui.add_space(12.0);
-            ui.label("Volume");
+        });
+        pecas::ajuste(ui, p, "Volume", "", |ui| {
             let mut v = crate::som::volume();
             // numero com largura fixa: "50%" e "100%" ocupam o mesmo espaco
             let r = ui
@@ -179,7 +192,7 @@ impl App {
         {
             self.gravar_som(ctx, s);
         }
-        self.janela_som_novo(ctx, &pasta);
+        self.janela_som_novo(ctx, &pasta, p);
         self.janela_som_apagar(ctx, &pasta);
     }
 
@@ -192,12 +205,12 @@ impl App {
     }
 
     /// Pede o nome do som escolhido e copia para a pasta dos sons.
-    fn janela_som_novo(&mut self, ctx: &egui::Context, pasta: &std::path::Path) {
+    fn janela_som_novo(&mut self, ctx: &egui::Context, pasta: &std::path::Path, p: &Paleta) {
         let Some(sn) = &mut self.ger.som_novo else {
             return;
         };
         let (mut ok, mut fechar) = (false, false);
-        let r = egui::Modal::new(egui::Id::unique("som_novo")).show(ctx, |ui| {
+        let r = pecas::janela(ctx, "som_novo").show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(RichText::new("Nome do som").font(negrito(18.0)));
             ui.add_space(4.0);
@@ -209,7 +222,7 @@ impl App {
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_default()
                 ))
-                .color(ui.visuals().weak_text_color()),
+                .color(p.fraco),
             );
             ui.add_space(6.0);
             let t = crate::tela::campo::linha(ui, &mut sn.nome, "ex.: Sino", f32::INFINITY);
@@ -220,16 +233,11 @@ impl App {
                 ok = true;
             }
             if let Some(e) = &sn.erro {
-                ui.label(RichText::new(e).color(VERMELHO));
+                ui.label(RichText::new(e).color(p.vermelho));
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ok |= ui
-                    .add(
-                        egui::Button::new(RichText::new("Adicionar").color(Color32::WHITE))
-                            .fill(AZUL),
-                    )
-                    .clicked();
+                ok |= ui.add(pecas::principal("Adicionar")).clicked();
                 fechar = ui.button("Cancelar").clicked();
                 if sn.copiando {
                     ui.spinner();
@@ -258,16 +266,14 @@ impl App {
             return;
         };
         let (mut ok, mut fechar) = (false, false);
-        let r = egui::Modal::new(egui::Id::unique("som_apagar")).show(ctx, |ui| {
+        let r = pecas::janela(ctx, "som_apagar").show(ctx, |ui| {
             ui.set_width(380.0);
             ui.label(RichText::new(format!("Remover o som \"{nome}\"?")).font(negrito(18.0)));
             ui.add_space(4.0);
             ui.label("A cópia é apagada da pasta dos dados. O arquivo original não muda.");
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ok = ui
-                    .button(RichText::new("Remover").color(VERMELHO))
-                    .clicked();
+                ok = ui.add(pecas::perigo("Remover")).clicked();
                 fechar = ui.button("Cancelar").clicked();
             });
         });
@@ -294,111 +300,121 @@ impl App {
         ctx: &egui::Context,
         p: &Paleta,
     ) {
-        egui::ScrollArea::vertical()
-            .id_salt("ajustes_rolagem")
-            .auto_shrink(false)
-            .show(ui, |ui| self.ajustes_conteudo(ui, ctx, p));
+        pecas::titulo(ui, p, "Ajustes", "tudo é salvo sozinho", |_| {});
+        if let Some(e) = &self.ger.erro_ajustes {
+            ui.label(RichText::new(e).color(p.vermelho));
+        }
+        let largura = ui.available_width();
+        crate::tela::ate_a_borda(ui, 0.0, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("ajustes_rolagem")
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    ui.set_max_width(largura);
+                    if largura >= 860.0 {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.columns(2, |c| {
+                            self.ajustes_do_app(&mut c[0], ctx, p);
+                            self.ajustes_dos_avisos(&mut c[1], ctx, p);
+                        });
+                    } else {
+                        self.ajustes_do_app(ui, ctx, p);
+                        self.ajustes_dos_avisos(ui, ctx, p);
+                    }
+                    ui.add_space(8.0);
+                });
+        });
+        self.salvar_tempos(ctx);
     }
 
-    pub(in crate::tela) fn ajustes_conteudo(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        p: &Paleta,
-    ) {
-        ui.label(RichText::new("Ajustes").font(negrito(20.0)).color(p.texto));
-        ui.add_space(8.0);
-        egui::Grid::new("ajustes")
-            .num_columns(3)
-            .min_col_width(COL_AJUSTES)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Tema");
-                let antes = self.tema;
-                egui::ComboBox::from_id_salt("tema_aj")
-                    .selected_text(self.tema.texto())
-                    .show_ui(ui, |ui| {
-                        for t in Tema::TODOS {
-                            ui.selectable_value(&mut self.tema, t, t.texto());
-                        }
-                    });
-                ui.label("");
-                ui.end_row();
-                if self.tema != antes {
-                    self.tema.aplicar(ctx);
-                    self.gravar_tema(ctx, self.tema);
-                }
-                ui.label("Localização");
-                ui.label(match &self.ger.cep_salvo {
-                    Some(c) => format!("CEP {c}"),
-                    None => "não informada".into(),
-                });
-                if ui.link("trocar na aba Lojas").clicked() {
-                    self.aba = Aba::Lojas;
-                }
-                ui.end_row();
-                ui.label("Intervalo geral");
-                campo_tempo(ui, "iv_geral", &mut self.ger.intervalo);
-                ui.label(
-                    RichText::new("de 5 min a 30 dias; cada produto pode ter o seu").color(p.fraco),
-                );
-                ui.end_row();
-                ui.label("Tempo mínimo entre avisos");
-                campo_tempo(ui, "iv_avisos", &mut self.ger.aviso);
-                ui.label(
-                    RichText::new("os avisos do Windows se juntam dentro deste tempo")
-                        .color(p.fraco),
-                );
-                ui.end_row();
-                self.linha_repetir(ui, ctx, p);
-                self.linhas_janela(ui, ctx, p);
-                self.linha_inicio(ui, p);
-                ui.label("Pausa dos avisos");
-                self.linha_pausa(ui);
-                ui.label("");
-                ui.end_row();
-                ui.label("Alerta sonoro");
-                self.linha_som(ui, ctx);
-                ui.label(RichText::new("toca junto com os avisos do Windows").color(p.fraco));
-                ui.end_row();
-                self.linha_log(ui, ctx, p);
+    /// Checagem, aparencia, Windows e dados.
+    fn ajustes_do_app(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
+        pecas::grupo(ui, p, "Checagem", |ui| {
+            let dica = "de 5 min a 30 dias; cada produto pode ter o seu";
+            pecas::ajuste(ui, p, "Intervalo geral", dica, |ui| {
+                campo_tempo(ui, "iv_geral", &mut self.ger.intervalo)
             });
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(match self.proxima {
-                Some(t) => format!(
-                    "Próxima checagem automática: {}",
-                    super::super::texto_dica(Some(t), 0)
-                        .lines()
-                        .nth(1)
-                        .unwrap_or("")
-                        .trim_start_matches("próxima checagem ")
-                ),
-                None => "A checagem automática começa quando houver produtos ativos.".into(),
-            })
-            .color(p.fraco),
-        );
-        if let Some(e) = &self.ger.erro_ajustes {
-            ui.label(RichText::new(e).color(VERMELHO));
-        }
-        self.salvar_tempos(ctx);
+            let proxima = match self.proxima {
+                Some(t) => super::super::texto_dica(Some(t), 0)
+                    .lines()
+                    .nth(1)
+                    .unwrap_or("")
+                    .trim_start_matches("próxima checagem ")
+                    .to_string(),
+                None => "quando houver produtos ativos".into(),
+            };
+            pecas::ajuste(ui, p, "Próxima checagem", "", |ui| {
+                ui.label(RichText::new(proxima).color(p.fraco))
+            });
+            let cep = match &self.ger.cep_salvo {
+                Some(c) => format!("CEP {c}"),
+                None => "não informada".into(),
+            };
+            let trocar = pecas::ajuste(ui, p, "Localização", &cep, |ui| {
+                ui.button("Trocar em Lojas").clicked()
+            });
+            if trocar {
+                self.aba = Aba::Lojas;
+            }
+        });
+        pecas::grupo(ui, p, "Aparência", |ui| {
+            let mudou = pecas::ajuste(ui, p, "Tema", "", |ui| {
+                let itens = Tema::TODOS.map(|t| (t, t.texto().to_string()));
+                pecas::opcoes(ui, p, &mut self.tema, &itens)
+            });
+            if mudou {
+                self.tema.aplicar(ctx);
+                self.gravar_tema(ctx, self.tema);
+            }
+        });
+        pecas::grupo(ui, p, "Windows", |ui| {
+            self.linha_inicio(ui, p);
+            self.linha_bandeja(ui, ctx, p);
+        });
+        pecas::grupo(ui, p, "Registro", |ui| self.linha_log(ui, ctx, p));
+    }
+
+    fn ajustes_dos_avisos(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
+        pecas::grupo(ui, p, "Avisos", |ui| {
+            let mudou = pecas::ajuste(ui, p, "Avisos do Windows", "", |ui| {
+                pecas::chave(ui, &mut self.ger.avisos_ligados, "avisos do Windows").changed()
+            });
+            if mudou {
+                self.gravar_chave(ctx, META_AVISOS_LIGADOS, self.ger.avisos_ligados);
+            }
+            let dica = "os que chegam dentro deste tempo se juntam num só";
+            pecas::ajuste(ui, p, "Tempo mínimo entre avisos", dica, |ui| {
+                campo_tempo(ui, "iv_avisos", &mut self.ger.aviso)
+            });
+            self.linha_repetir(ui, ctx, p);
+            self.linha_pausa(ui, p);
+        });
+        pecas::grupo(ui, p, "Som", |ui| self.linha_som(ui, ctx, p));
+    }
+
+    /// Grava um ajuste de ligar e desligar.
+    fn gravar_chave(&mut self, ctx: &egui::Context, chave: &'static str, ligada: bool) {
+        let v = if ligada { "1" } else { "0" };
+        self.executar(ctx, move |b| {
+            gravar_ajuste(b, chave, v).map(|_| "ajustes salvos".to_string())
+        });
     }
 
     /// Repetir os avisos nao confirmados: ligar, depois de quanto tempo e quantas vezes.
     fn linha_repetir(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
-        ui.label("Repetir não confirmados");
-        ui.horizontal(|ui| {
-            if ui.checkbox(&mut self.ger.repetir, "após").changed() {
-                let v = if self.ger.repetir { "1" } else { "0" };
-                self.executar(ctx, move |b| {
-                    gravar_ajuste(b, META_REPETIR, v).map(|_| "ajustes salvos".to_string())
-                });
-            }
-            ui.add_enabled_ui(self.ger.repetir, |ui| {
-                campo_tempo(ui, "iv_repetir", &mut self.ger.repetir_apos);
-            });
-            ui.add_enabled(
-                self.ger.repetir,
+        let dica = "para confirmar, clique na notificação ou em \"Entendi\"";
+        let mudou = pecas::ajuste(ui, p, "Repetir não confirmados", dica, |ui| {
+            pecas::chave(ui, &mut self.ger.repetir, "repetir avisos não confirmados").changed()
+        });
+        if mudou {
+            self.gravar_chave(ctx, META_REPETIR, self.ger.repetir);
+        }
+        if !self.ger.repetir {
+            return;
+        }
+        pecas::ajuste(ui, p, "Repetir após", "", |ui| {
+            campo_tempo(ui, "iv_repetir", &mut self.ger.repetir_apos);
+            ui.add(
                 egui::DragValue::new(&mut self.ger.repetir_vezes)
                     .range(1..=REPETIR_MAX)
                     .speed(0.05)
@@ -407,57 +423,34 @@ impl App {
                         format!("{n:.0} {}", if n == 1.0 { "vez" } else { "vezes" })
                     })
                     .custom_parser(|t| t.split_whitespace().find_map(|x| x.parse().ok())),
-            );
+            )
         });
-        ui.label(
-            RichText::new("para confirmar, clique na notificação ou em \"Entendi\"").color(p.fraco),
-        );
-        ui.end_row();
     }
 
-    /// Avisos do Windows e o que fazer ao fechar a janela.
-    fn linhas_janela(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
-        ui.label("Avisos do Windows");
-        if ui
-            .checkbox(&mut self.ger.avisos_ligados, "ligados")
-            .changed()
-        {
-            let v = if self.ger.avisos_ligados { "1" } else { "0" };
-            self.executar(ctx, move |b| {
-                gravar_ajuste(b, META_AVISOS_LIGADOS, v).map(|_| "ajustes salvos".to_string())
-            });
+    /// O que fazer ao fechar a janela.
+    fn linha_bandeja(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
+        let dica = "para sair de vez, use \"Sair\" no menu do ícone da bandeja";
+        let mudou = pecas::ajuste(ui, p, "Continuar na bandeja ao fechar", dica, |ui| {
+            pecas::chave(ui, &mut self.ger.fechar_bandeja, "continuar na bandeja").changed()
+        });
+        if mudou {
+            self.gravar_chave(ctx, META_FECHAR, self.ger.fechar_bandeja);
         }
-        ui.label("");
-        ui.end_row();
-        ui.label("Ao fechar a janela");
-        if ui
-            .checkbox(&mut self.ger.fechar_bandeja, "continuar na bandeja")
-            .changed()
-        {
-            let v = if self.ger.fechar_bandeja { "1" } else { "0" };
-            self.executar(ctx, move |b| {
-                gravar_ajuste(b, META_FECHAR, v).map(|_| "ajustes salvos".to_string())
-            });
-        }
-        ui.label(
-            RichText::new("para sair de vez, use \"Sair\" no menu do ícone da bandeja")
-                .color(p.fraco),
-        );
-        ui.end_row();
     }
 
     /// Iniciar com o Windows (chave no registro).
     fn linha_inicio(&mut self, ui: &mut egui::Ui, p: &Paleta) {
-        ui.label("Iniciar com o Windows");
         // relido com a aba aberta: pode ter mudado fora do app
         let mut quer = self.disco.dados.as_ref().is_some_and(|d| d.inicia_windows);
-        if ui
-            .add_enabled(
-                cfg!(windows) && self.disco.dados.is_some(),
-                egui::Checkbox::new(&mut quer, "abrir na bandeja ao ligar o PC"),
-            )
-            .changed()
-        {
+        let pode = cfg!(windows) && self.disco.dados.is_some();
+        let dica = "abre na bandeja ao ligar o PC";
+        let mudou = pecas::ajuste(ui, p, "Iniciar com o Windows", dica, |ui| {
+            ui.add_enabled_ui(pode, |ui| {
+                pecas::chave(ui, &mut quer, "iniciar com o Windows").changed()
+            })
+            .inner
+        });
+        if mudou {
             let r = crate::sistema::definir_inicio(quer);
             let agora = crate::sistema::inicia_com_windows();
             if let Some(d) = &mut self.disco.dados {
@@ -477,20 +470,28 @@ impl App {
             });
             self.ger.msg_em = None;
         }
-        ui.label(
-            RichText::new("conferido no registro do Windows com esta aba aberta").color(p.fraco),
-        );
-        ui.end_row();
     }
 
     /// Log em disco: ligar, desligar e abrir.
     fn linha_log(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Paleta) {
-        ui.label("Log em disco");
         let mut log = crate::registro::ligado();
-        if ui
-            .checkbox(&mut log, "gravar checagens, ajustes e erros")
-            .changed()
-        {
+        let dica = format!(
+            "checagens, ajustes e erros em {}, até 5 MB",
+            crate::registro::ARQUIVO
+        );
+        let tem = self
+            .disco
+            .dados
+            .as_ref()
+            .is_some_and(|d| d.tam_log.is_some());
+        let (mudou, abrir) = pecas::ajuste(ui, p, "Log em disco", &dica, |ui| {
+            let abrir = tem && ui.button("Abrir").clicked();
+            (pecas::chave(ui, &mut log, "log em disco").changed(), abrir)
+        });
+        if abrir && let Some(d) = self.banco.parent() {
+            crate::sistema::abrir_pasta(&d.join(crate::registro::ARQUIVO));
+        }
+        if mudou {
             let pasta = self.banco.parent().map(Path::to_path_buf);
             if log {
                 crate::registro::configurar(pasta);
@@ -506,28 +507,6 @@ impl App {
                     .map(|_| "ajustes salvos".to_string())
             });
         }
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{} na pasta dos dados, até 5 MB (gira sozinho)",
-                    crate::registro::ARQUIVO
-                ))
-                .color(p.fraco),
-            );
-            if let Some(d) = self.banco.parent() {
-                let arq = d.join(crate::registro::ARQUIVO);
-                if self
-                    .disco
-                    .dados
-                    .as_ref()
-                    .is_some_and(|d| d.tam_log.is_some())
-                    && ui.link("abrir").clicked()
-                {
-                    crate::sistema::abrir_pasta(&arq);
-                }
-            }
-        });
-        ui.end_row();
     }
 
     /// Salva os tempos sozinho: 0,7 s depois da ultima mudanca, com o mouse solto.
@@ -605,7 +584,7 @@ impl App {
             return;
         };
         let (mut atualizar, mut fechar) = (false, false);
-        let r = egui::Modal::new(egui::Id::unique("perguntar_atualizacao")).show(ctx, |ui| {
+        let r = pecas::janela(ctx, "perguntar_atualizacao").show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(
                 RichText::new(format!("Atualizar para a versão {}?", n.versao)).font(negrito(18.0)),
@@ -620,7 +599,7 @@ impl App {
             );
             if let Some(e) = &self.ger.erro_atualizacao {
                 ui.add_space(4.0);
-                ui.label(RichText::new(format!("A atualização falhou: {e}")).color(VERMELHO));
+                ui.label(RichText::new(format!("A atualização falhou: {e}")).color(p.vermelho));
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -628,14 +607,7 @@ impl App {
                     ui.spinner();
                     ui.label(RichText::new("baixando…").color(p.fraco));
                 } else {
-                    atualizar = ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Atualizar agora").color(Color32::WHITE),
-                            )
-                            .fill(AZUL),
-                        )
-                        .clicked();
+                    atualizar = ui.add(pecas::principal("Atualizar agora")).clicked();
                     if !n.pagina.is_empty()
                         && ui
                             .button("Ver novidades")
@@ -655,101 +627,57 @@ impl App {
         }
     }
 
-    pub(in crate::tela) fn sobre(&mut self, ui: &mut egui::Ui, p: &Paleta) {
-        let pasta = self
-            .banco
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
-        egui::Grid::new("sobre")
-            .num_columns(2)
-            .min_col_width(COL_AJUSTES)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Versão");
-                ui.label(format!(
-                    "{}{}",
-                    env!("CARGO_PKG_VERSION"),
-                    match &self.disco.dados {
-                        Some(d) if d.instalado => " (instalado)",
-                        Some(_) => " (portátil)",
-                        None => "",
-                    }
-                ));
-                ui.end_row();
-                ui.label("Atualizações");
-                ui.horizontal(|ui| {
-                    if ui
-                        .checkbox(
-                            &mut self.ger.procurar_auto,
-                            "procurar sozinho (1 vez por dia)",
-                        )
-                        .changed()
-                    {
-                        let v = if self.ger.procurar_auto { "1" } else { "0" };
-                        self.executar(ui.ctx(), move |b| {
-                            gravar_ajuste(b, META_PROCURAR, v).map(|_| "ajustes salvos".to_string())
-                        });
-                    }
-                    let pode = !self.ger.procurando && !self.ger.atualizando;
-                    if ui
-                        .add_enabled(pode, egui::Button::new("Procurar agora"))
-                        .clicked()
-                    {
-                        self.ger.procurando = true;
-                        let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
-                        std::thread::spawn(move || {
-                            let r = crate::atualizacao::procurar();
-                            let _ = tx.send(Msg::Ger(MsgG::Atualizacao(r, true)));
-                            ctx.request_repaint();
-                        });
-                    }
-                    if self.ger.procurando {
-                        ui.spinner();
-                    }
-                });
-                ui.end_row();
-                if let Some(n) = self.ger.novidade.clone() {
-                    ui.label("");
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("Versão {} disponível", n.versao))
-                                .strong()
-                                .color(VERDE),
-                        );
-                        if !n.pagina.is_empty()
-                            && ui.link("ver novidades").on_hover_text(&n.pagina).clicked()
-                        {
-                            crate::sistema::abrir_url(&n.pagina);
-                        }
-                        let pode = !self.ger.atualizando;
-                        if ui
-                            .add_enabled(
-                                pode,
-                                egui::Button::new(
-                                    RichText::new("Atualizar agora").color(Color32::WHITE),
-                                )
-                                .fill(AZUL),
-                            )
-                            .clicked()
-                        {
-                            self.iniciar_atualizacao(ui.ctx(), n.clone());
-                        }
-                        if self.ger.atualizando {
-                            ui.spinner();
-                            ui.label(RichText::new("baixando…").color(p.fraco));
-                        }
-                    });
-                    ui.end_row();
+    /// Procura de versao nova e, quando ha, o botao de atualizar.
+    pub(in crate::tela) fn linhas_atualizacao(&mut self, ui: &mut egui::Ui, p: &Paleta) {
+        if let Some(n) = self.ger.novidade.clone() {
+            let t = format!("Versão {} disponível", n.versao);
+            pecas::ajuste(ui, p, &t, "", |ui| {
+                if self.ger.atualizando {
+                    ui.spinner();
+                    ui.label(RichText::new("baixando…").color(p.fraco));
+                    return;
                 }
-                ui.label("Pasta dos dados");
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(pasta.display().to_string()).color(p.fraco));
-                    if ui.button("Abrir").clicked() {
-                        crate::sistema::abrir_pasta(&pasta);
-                    }
-                });
-                ui.end_row();
+                if !n.pagina.is_empty()
+                    && ui
+                        .button("Ver novidades")
+                        .on_hover_text(&n.pagina)
+                        .clicked()
+                {
+                    crate::sistema::abrir_url(&n.pagina);
+                }
+                if ui.add(pecas::principal("Atualizar agora")).clicked() {
+                    self.iniciar_atualizacao(ui.ctx(), n.clone());
+                }
             });
+        }
+        let mudou = pecas::ajuste(ui, p, "Procurar sozinho", "1 vez por dia", |ui| {
+            pecas::chave(
+                ui,
+                &mut self.ger.procurar_auto,
+                "procurar atualizações sozinho",
+            )
+            .changed()
+        });
+        if mudou {
+            let ctx = ui.ctx().clone();
+            self.gravar_chave(&ctx, META_PROCURAR, self.ger.procurar_auto);
+        }
+        let pode = !self.ger.procurando && !self.ger.atualizando;
+        let procurar = pecas::ajuste(ui, p, "Procurar versão nova", "", |ui| {
+            if self.ger.procurando {
+                ui.spinner();
+            }
+            ui.add_enabled(pode, egui::Button::new("Procurar agora"))
+                .clicked()
+        });
+        if procurar {
+            self.ger.procurando = true;
+            let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let r = crate::atualizacao::procurar();
+                let _ = tx.send(Msg::Ger(MsgG::Atualizacao(r, true)));
+                ctx.request_repaint();
+            });
+        }
     }
 }

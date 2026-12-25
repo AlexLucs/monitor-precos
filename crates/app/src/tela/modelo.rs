@@ -21,9 +21,62 @@ impl Ordem {
     }
 }
 
+/// Filtro da vitrine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filtro {
+    Todos,
+    AbaixoDaMedia,
+    MenorPreco,
+    Promocao,
+    SemEstoque,
+}
+
+impl Filtro {
+    pub const TODOS: [Filtro; 5] = [
+        Filtro::Todos,
+        Filtro::AbaixoDaMedia,
+        Filtro::MenorPreco,
+        Filtro::Promocao,
+        Filtro::SemEstoque,
+    ];
+    pub fn texto(self) -> &'static str {
+        match self {
+            Filtro::Todos => "Todos",
+            Filtro::AbaixoDaMedia => "Abaixo da média",
+            Filtro::MenorPreco => "Menor em 30 dias",
+            Filtro::Promocao => "Em promoção",
+            Filtro::SemEstoque => "Sem estoque",
+        }
+    }
+    pub fn aceita(self, c: &Cartao) -> bool {
+        match self {
+            Filtro::Todos => true,
+            Filtro::AbaixoDaMedia => desconto(c).is_some(),
+            Filtro::MenorPreco => menor_do_periodo(c),
+            Filtro::Promocao => !c.campanhas.is_empty(),
+            // produto que ainda nao foi checado nao e "sem estoque"
+            Filtro::SemEstoque => c.menor.is_none() && c.quando.is_some(),
+        }
+    }
+}
+
+/// O preco de agora e o menor da serie (30 dias na vitrine) e ela ja teve preco maior.
+pub fn menor_do_periodo(c: &Cartao) -> bool {
+    c.menor.is_some_and(|m| {
+        let mut maior = false;
+        for v in c.serie.iter().filter_map(|p| p.menor) {
+            if v < m {
+                return false;
+            }
+            maior |= v > m;
+        }
+        maior
+    })
+}
+
 /// Media simples entre o maior e o menor preco da serie do cartao (30 dias na
 /// vitrine), contando o preco atual.
-fn media(c: &Cartao) -> Option<f64> {
+pub fn media(c: &Cartao) -> Option<f64> {
     let precos = c.serie.iter().filter_map(|p| p.menor).chain(c.menor);
     let (mut lo, mut hi) = (i64::MAX, i64::MIN);
     for p in precos {
@@ -272,6 +325,29 @@ pub(crate) mod testes {
             .map(|(i, p)| ponto(&format!("2026-12-{:02}T08:00", i + 1), Some(*p)))
             .collect();
         c
+    }
+
+    #[test]
+    fn filtros_da_vitrine() {
+        let barato = com_serie("a", 1000, &[1200, 1100, 1000]);
+        assert!(menor_do_periodo(&barato));
+        assert!(Filtro::MenorPreco.aceita(&barato) && Filtro::AbaixoDaMedia.aceita(&barato));
+        // ja esteve mais barato, ou nunca mudou: sem etiqueta
+        assert!(!menor_do_periodo(&com_serie(
+            "b",
+            1100,
+            &[1200, 1000, 1100]
+        )));
+        assert!(!menor_do_periodo(&com_serie("c", 500, &[500, 500])));
+        let mut sem = cartao("d", None, None);
+        assert!(Filtro::SemEstoque.aceita(&sem) && !menor_do_periodo(&sem));
+        // ainda nao checado e diferente de sem estoque
+        sem.quando = None;
+        assert!(!Filtro::SemEstoque.aceita(&sem) && Filtro::Todos.aceita(&sem));
+        let mut promo = cartao("e", Some(100), None);
+        assert!(!Filtro::Promocao.aceita(&promo));
+        promo.campanhas.push("Leve 3".into());
+        assert!(Filtro::Promocao.aceita(&promo));
     }
 
     #[test]

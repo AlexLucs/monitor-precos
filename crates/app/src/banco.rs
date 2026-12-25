@@ -86,7 +86,7 @@ pub(crate) fn checar_no_banco(op: &Opcoes, inicio: Instant) -> Result<Relatorio,
         ));
     }
     if !lojas.iter().any(|l| l.ativa) {
-        return Err("nenhuma loja ativa: escolha as lojas na aba Lojas".into());
+        return Err("nenhuma loja ativa: escolha as lojas na tela Lojas".into());
     }
     let cfg = Config {
         lojas: lojas

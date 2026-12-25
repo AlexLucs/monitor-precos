@@ -3,10 +3,12 @@
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, Visuals};
 
 pub const AZUL: Color32 = Color32::from_rgb(0x14, 0x47, 0xE6);
-pub const AZUL_ESCURO: Color32 = Color32::from_rgb(0x19, 0x3C, 0xB8);
-pub const VERDE: Color32 = Color32::from_rgb(0x00, 0xA6, 0x3E);
+pub const VERDE: Color32 = Color32::from_rgb(0x00, 0x7A, 0x2F);
 pub const LARANJA: Color32 = Color32::from_rgb(0xFF, 0x5A, 0x1F);
-pub const VERMELHO: Color32 = Color32::from_rgb(0xE7, 0x00, 0x0B);
+pub const VERMELHO: Color32 = Color32::from_rgb(0xC1, 0x00, 0x07);
+/// Etiqueta de preco de gondola: o menor preco dos ultimos 30 dias.
+pub const AMARELO: Color32 = Color32::from_rgb(0xFF, 0xD9, 0x1A);
+pub const ETIQUETA_TEXTO: Color32 = Color32::from_rgb(0x0B, 0x1E, 0x5B);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tema {
@@ -41,32 +43,70 @@ pub struct Paleta {
     pub borda: Color32,
     pub texto: Color32,
     pub fraco: Color32,
-    pub foto: Color32,
     pub preco: Color32,
+    /// Queda e alta em texto (com contraste nos dois temas).
+    pub verde: Color32,
+    pub vermelho: Color32,
+    /// Fundo discreto: opcoes, linha escolhida, foto que falta.
+    pub suave: Color32,
+    /// Menu lateral e o item aberto nele.
+    pub menu: Color32,
+    pub menu_aberto: Color32,
+    pub campo: Color32,
+    /// Contorno de botoes, campos e caixas de marcar.
+    pub contorno: Color32,
 }
+
+const fn cor(v: u32) -> Color32 {
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+const CLARA: Paleta = Paleta {
+    fundo: cor(0xEFF3FC),
+    cartao: Color32::WHITE,
+    borda: cor(0xD5DEF2),
+    texto: cor(0x101B3B),
+    fraco: cor(0x4E5B7C),
+    preco: AZUL,
+    verde: cor(0x00752C),
+    vermelho: VERMELHO,
+    suave: cor(0xE1E9FB),
+    menu: AZUL,
+    menu_aberto: cor(0x0E37BD),
+    campo: Color32::WHITE,
+    contorno: cor(0xB4C1E0),
+};
+
+const ESCURA: Paleta = Paleta {
+    fundo: cor(0x0A1230),
+    cartao: cor(0x142048),
+    borda: cor(0x2A3868),
+    texto: cor(0xE9EEFC),
+    fraco: cor(0xAAB7D9),
+    preco: cor(0x9DB8FF),
+    verde: cor(0x4ADE80),
+    vermelho: cor(0xFF8A8A),
+    suave: cor(0x22315F),
+    menu: cor(0x0F1F66),
+    menu_aberto: cor(0x1D3490),
+    campo: cor(0x0F1A3E),
+    contorno: cor(0x4A5B96),
+};
 
 pub fn paleta(ctx: &egui::Context) -> Paleta {
     if ctx.theme() == egui::Theme::Dark {
-        Paleta {
-            fundo: Color32::from_rgb(0x0F, 0x17, 0x2B),
-            cartao: Color32::from_rgb(0x1D, 0x29, 0x3D),
-            borda: Color32::from_rgb(0x33, 0x41, 0x55),
-            texto: Color32::from_rgb(0xE5, 0xE7, 0xEB),
-            fraco: Color32::from_rgb(0xB8, 0xC0, 0xCC),
-            foto: Color32::from_rgb(0x26, 0x33, 0x4A),
-            preco: Color32::from_rgb(0x7A, 0x9C, 0xFF),
-        }
+        ESCURA
     } else {
-        Paleta {
-            fundo: Color32::from_rgb(0xF3, 0xF4, 0xF6),
-            cartao: Color32::WHITE,
-            borda: Color32::from_rgb(0xE5, 0xE7, 0xEB),
-            texto: Color32::from_rgb(0x1D, 0x29, 0x3D),
-            fraco: Color32::from_rgb(0x4B, 0x55, 0x63),
-            // fotos tem fundo branco: a moldura branca evita a caixa cinza em volta
-            foto: Color32::WHITE,
-            preco: AZUL,
-        }
+        CLARA
+    }
+}
+
+/// Cor da chave ligada.
+pub fn ligado(ctx: &egui::Context) -> Color32 {
+    if ctx.theme() == egui::Theme::Dark {
+        cor(0x4C74FF)
+    } else {
+        AZUL
     }
 }
 
@@ -96,26 +136,41 @@ pub fn instalar(ctx: &egui::Context) {
     f.families.insert(FontFamily::Name(NEGRITO.into()), negrito);
     ctx.set_fonts(f);
 
-    for (tema, mut v) in [
-        (egui::Theme::Light, Visuals::light()),
-        (egui::Theme::Dark, Visuals::dark()),
+    for (tema, mut v, p) in [
+        (egui::Theme::Light, Visuals::light(), CLARA),
+        (egui::Theme::Dark, Visuals::dark(), ESCURA),
     ] {
+        use egui::Stroke;
         v.selection.bg_fill = AZUL;
-        v.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
-        v.hyperlink_color = AZUL;
-        // texto dos widgets com mais contraste que o padrao do egui
-        let texto = if tema == egui::Theme::Light {
-            Color32::from_rgb(0x1D, 0x29, 0x3D)
-        } else {
-            Color32::from_rgb(0xE5, 0xE7, 0xEB)
-        };
-        v.widgets.noninteractive.fg_stroke.color = texto;
-        v.widgets.inactive.fg_stroke.color = texto;
-        v.panel_fill = if tema == egui::Theme::Light {
-            Color32::from_rgb(0xF3, 0xF4, 0xF6)
-        } else {
-            Color32::from_rgb(0x0F, 0x17, 0x2B)
-        };
+        v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+        v.hyperlink_color = p.preco;
+        v.panel_fill = p.fundo;
+        v.window_fill = p.cartao;
+        v.window_stroke = Stroke::new(1.0, p.borda);
+        v.extreme_bg_color = p.campo;
+        v.faint_bg_color = p.fundo.gamma_multiply(0.6);
+        v.weak_text_color = Some(p.fraco);
+        // trilho do volume cheio ate o ponto escolhido
+        v.slider_trailing_fill = true;
+        v.handle_shape = egui::style::HandleShape::Circle;
+        let w = &mut v.widgets;
+        w.noninteractive.fg_stroke.color = p.texto;
+        w.noninteractive.bg_stroke = Stroke::new(1.0, p.borda);
+        // botoes, campos e caixas: fundo do cartao com borda visivel
+        for (x, fundo, borda) in [
+            (&mut w.inactive, p.cartao, p.contorno),
+            (&mut w.hovered, p.suave, p.preco),
+            (&mut w.active, p.suave, p.preco),
+            (&mut w.open, p.suave, p.preco),
+        ] {
+            x.weak_bg_fill = fundo;
+            x.bg_fill = fundo;
+            x.bg_stroke = Stroke::new(1.0, borda);
+            x.fg_stroke = Stroke::new(1.5, p.texto);
+            x.corner_radius = egui::CornerRadius::same(6);
+        }
+        // caixa de marcar e trilho do volume se destacam do cartao
+        w.inactive.bg_fill = p.suave;
         ctx.set_visuals_of(tema, v);
     }
     ctx.all_styles_mut(|s| {

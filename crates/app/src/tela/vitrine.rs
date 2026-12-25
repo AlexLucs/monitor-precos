@@ -1,38 +1,47 @@
 //! A vitrine: um cartao por produto monitorado, com o menor preco de agora.
 
+use std::collections::HashMap;
+
 use dados::{Cartao, PontoSerie};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, pos2, vec2};
-use nucleo::valores::reais;
 
-use super::modelo::{acima_da_media, data_curta, desconto, texto_lojas, texto_unidade, variacao};
-use super::tema::{LARANJA, Paleta, VERDE, VERMELHO, negrito};
+use super::modelo::{
+    acima_da_media, data_curta, desconto, menor_do_periodo, texto_lojas, texto_unidade, variacao,
+};
+use super::pecas;
+use super::tema::{LARANJA, Paleta, VERDE, negrito};
 
-pub const LARGURA: f32 = 228.0;
-pub const ALTURA: f32 = 318.0;
-const FOLGA: f32 = 14.0;
+/// Menor largura de um cartao; as colunas esticam para ocupar a linha toda.
+pub const LARGURA: f32 = 300.0;
+pub const ALTURA: f32 = 145.0;
+const FOLGA: f32 = 12.0;
+const FOTO: f32 = 88.0;
 
-/// Desenha a grade; devolve o barcode do cartao clicado.
+/// Quantos cartoes por linha e a largura de cada um.
+fn colunas(largura: f32) -> (usize, f32) {
+    let n = (((largura + FOLGA) / (LARGURA + FOLGA)).floor() as usize).max(1);
+    (n, (largura - (n - 1) as f32 * FOLGA) / n as f32)
+}
+
+/// Desenha a grade na `largura` dada; devolve o barcode do cartao clicado.
 pub fn grade(
     ui: &mut egui::Ui,
     cartoes: &[&Cartao],
     p: &Paleta,
-    fotos: &std::collections::HashMap<String, String>,
+    fotos: &HashMap<String, String>,
+    largura: f32,
 ) -> Option<String> {
     let mut clicado = None;
-    let largura = ui.available_width();
-    let colunas = (((largura + FOLGA) / (LARGURA + FOLGA)).floor() as usize).max(1);
-    let sobra = largura - colunas as f32 * LARGURA - (colunas - 1) as f32 * FOLGA;
-    let largura_cartao = LARGURA + (sobra / colunas as f32).clamp(0.0, 60.0);
-    for linha in cartoes.chunks(colunas) {
+    let (n, largura_cartao) = colunas(largura);
+    ui.spacing_mut().item_spacing = vec2(FOLGA, FOLGA);
+    for linha in cartoes.chunks(n) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = FOLGA;
             for c in linha {
                 if cartao(ui, c, p, largura_cartao, fotos.get(&c.barcode)) {
                     clicado = Some(c.barcode.clone());
                 }
             }
         });
-        ui.add_space(FOLGA - ui.spacing().item_spacing.y);
     }
     clicado
 }
@@ -49,9 +58,10 @@ fn cartao(
     if !ui.is_rect_visible(rect) {
         return resp.clicked();
     }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &c.nome));
     let sem_estoque = c.menor.is_none();
     let pt = ui.painter_at(rect);
-    let borda = if resp.hovered() {
+    let borda = if resp.hovered() || resp.has_focus() {
         Stroke::new(1.5, p.preco)
     } else {
         Stroke::new(1.0, p.borda)
@@ -64,191 +74,148 @@ fn cartao(
         egui::StrokeKind::Inside,
     );
     let dentro = rect.shrink(12.0);
-    let mut y = dentro.top();
 
-    // foto
-    let foto = Rect::from_min_size(pos2(dentro.left(), y), vec2(dentro.width(), 116.0));
-    // com foto, o fundo e sempre branco: fotos com fundo branco e transparentes ficam
-    // iguais (o branco ocupa o retangulo todo), no tema claro e no escuro
-    let fundo = if foto_uri.is_some() {
-        Color32::WHITE
-    } else {
-        p.foto
-    };
-    pt.rect_filled(foto, CornerRadius::same(8), fundo);
-    if let Some(uri) = foto_uri {
-        let img = egui::Image::new(uri.clone())
-            .fit_to_exact_size(foto.shrink(6.0).size())
-            .maintain_aspect_ratio(true);
-        let tint = if sem_estoque {
-            Color32::from_white_alpha(110)
-        } else {
-            Color32::WHITE
-        };
-        // mantem a proporcao da foto: o retangulo segue o tamanho calculado
-        let caixa = foto.shrink(6.0).size();
-        let tamanho = img.load_and_calc_size(ui, caixa).unwrap_or(caixa);
-        img.tint(tint)
-            .paint_at(ui, Rect::from_center_size(foto.center(), tamanho));
-    } else {
-        pt.text(
-            foto.center(),
-            Align2::CENTER_CENTER,
-            if c.foto.is_some() {
-                "carregando foto…"
-            } else {
-                "sem foto"
-            },
-            FontId::proportional(12.0),
-            p.fraco,
-        );
-    }
-    // selo curto no canto (cobre pouco a foto); o texto completo fica na dica
-    let canto = pos2(foto.left() + 6.0, foto.top() + 6.0);
-    let media = if sem_estoque {
-        None
-    } else if let Some(d) = desconto(c) {
-        Some((
-            format!("−{d}%"),
-            VERDE,
-            format!("{d}% abaixo da média dos últimos 30 dias"),
-        ))
-    } else {
-        acima_da_media(c).map(|d| {
-            (
-                format!("+{d}%"),
-                CINZA_SELO,
-                format!("{d}% acima da média dos últimos 30 dias"),
-            )
-        })
-    };
-    if let Some((texto, cor, dica)) = media {
-        let r = selo(&pt, canto, &texto, cor);
-        ui.interact(r, ui.scope_id().with(("selo", &c.barcode)), Sense::hover())
-            .on_hover_text(dica);
-    }
-    if sem_estoque {
-        selo(&pt, canto, "sem estoque", CINZA_SELO);
-    }
-    y = foto.bottom();
-    if let Some(camp) = c.campanhas.first() {
-        let faixa = Rect::from_min_size(pos2(foto.left(), y - 2.0), vec2(foto.width(), 20.0));
-        pt.rect_filled(
-            faixa,
-            CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: 6,
-                se: 6,
-            },
-            LARANJA,
-        );
-        pt.text(
-            faixa.center(),
-            Align2::CENTER_CENTER,
-            cortar(camp, 34),
-            negrito(11.0),
-            Color32::WHITE,
-        );
-        y = faixa.bottom();
-    }
-    y += 8.0;
+    let foto = Rect::from_min_size(dentro.min, vec2(FOTO, FOTO));
+    let alfa = if sem_estoque { 110 } else { 255 };
+    pecas::foto(ui, foto, foto_uri, &c.nome, alfa, p);
+    selos(ui, &pt, c, foto.min - vec2(3.0, 3.0));
 
-    // nome e preco (o "de" da loja nao aparece no cartao)
-    let nome = pt.layout(c.nome.clone(), negrito(14.0), p.texto, dentro.width());
-    let nome_h = nome.size().y.min(38.0);
-    pt.with_clip_rect(Rect::from_min_size(
-        pos2(dentro.left(), y),
-        vec2(dentro.width(), nome_h),
-    ))
-    .galley(pos2(dentro.left(), y), nome, p.texto);
-    y += nome_h + 4.0;
-    y += 4.0;
+    // nome, preco e loja ao lado da foto
+    let x = foto.right() + 12.0;
+    let w = dentro.right() - x;
+    let nome = pecas::cortado(ui, &c.nome, negrito(14.0), p.texto, w, 2);
+    pt.galley(pos2(x, dentro.top()), nome, p.texto);
+    let y = dentro.top() + 38.0;
     match c.menor {
         Some(m) => {
-            let r = pt.text(
-                pos2(dentro.left(), y),
-                Align2::LEFT_TOP,
-                format!("R$ {}", reais(m)),
-                negrito(22.0),
-                p.preco,
-            );
+            let r = pecas::preco(&pt, pos2(x, y), m, 24.0, menor_do_periodo(c), p);
             pt.text(
-                pos2(r.right() + 6.0, r.bottom() - 4.0),
-                Align2::LEFT_BOTTOM,
+                pos2(r.right() + 8.0, r.center().y),
+                Align2::LEFT_CENTER,
                 texto_unidade(c),
                 FontId::proportional(12.0),
                 p.fraco,
             );
         }
         None => {
+            let t = if c.quando.is_some() {
+                "Sem estoque nas lojas"
+            } else {
+                "Aguardando a checagem"
+            };
             pt.text(
-                pos2(dentro.left(), y + 4.0),
+                pos2(x, y + 6.0),
                 Align2::LEFT_TOP,
-                "Sem estoque nas lojas",
-                negrito(15.0),
+                t,
+                negrito(14.0),
                 p.fraco,
             );
         }
     }
-    y += 30.0;
-    pt.text(
-        pos2(dentro.left(), y),
-        Align2::LEFT_TOP,
-        cortar(&texto_lojas(c), 32),
-        FontId::proportional(12.0),
-        p.fraco,
-    );
+    let y = foto.bottom() - 7.0;
+    if let Some(camp) = c.campanhas.first() {
+        let g = pecas::cortado(ui, camp, negrito(12.0), PRETO, w - 12.0, 1);
+        let r = Rect::from_center_size(
+            pos2(x + g.size().x / 2.0 + 6.0, y),
+            g.size() + vec2(12.0, 3.0),
+        );
+        pt.rect_filled(r, CornerRadius::same(4), LARANJA);
+        pt.galley(r.min + vec2(6.0, 1.5), g, PRETO);
+    } else {
+        let g = pecas::cortado(
+            ui,
+            &texto_lojas(c),
+            FontId::proportional(12.0),
+            p.fraco,
+            w,
+            1,
+        );
+        pt.galley(pos2(x, y - g.size().y / 2.0), g, p.fraco);
+    }
 
-    // rodape: minigrafico, variacao e hora da checagem
-    let base = dentro.bottom();
-    let graf = Rect::from_min_max(
-        pos2(dentro.left(), base - 46.0),
-        pos2(dentro.left() + 110.0, base - 16.0),
-    );
-    degraus(&pt, graf, &c.serie, p.preco);
-    pt.text(
-        pos2(dentro.left(), base),
-        Align2::LEFT_BOTTOM,
-        c.quando
-            .as_deref()
-            .map(data_curta)
-            .unwrap_or("nunca checado".into()),
-        FontId::proportional(11.0),
-        p.fraco,
-    );
+    // rodape: minigrafico e variacao em 30 dias
     let (texto, cor) = match variacao(c) {
-        Some(v) if v >= 0.5 => (format!("▲ {v:.0}%"), VERMELHO),
-        Some(v) if v <= -0.5 => (format!("▼ {:.0}%", -v), VERDE),
+        Some(v) if v >= 0.5 => (format!("▲ {v:.0}%"), p.vermelho),
+        Some(v) if v <= -0.5 => (format!("▼ {:.0}%", -v), p.verde),
         Some(_) => ("= estável".to_string(), p.fraco),
         None => (String::new(), p.fraco),
     };
+    let graf = Rect::from_min_max(
+        pos2(dentro.left(), dentro.bottom() - 26.0),
+        pos2(dentro.right() - 80.0, dentro.bottom()),
+    );
+    degraus(&pt, graf, &c.serie, p.preco);
     pt.text(
-        pos2(dentro.right(), base - 30.0),
+        pos2(dentro.right(), graf.center().y),
         Align2::RIGHT_CENTER,
         texto,
-        negrito(12.0),
+        negrito(13.0),
         cor,
     );
-    if !texto_lojas(c).is_empty() {
-        resp.clone().on_hover_text(c.lojas.join("\n"));
+    let clicou = resp.clicked();
+    resp.on_hover_ui(|ui| dica(ui, c));
+    clicou
+}
+
+/// Texto do cartao: escuro sobre o laranja da campanha.
+const PRETO: Color32 = Color32::from_rgb(0x1A, 0x0A, 0x00);
+
+/// Ao passar o mouse: lojas com o menor preco, campanhas e quando foi checado.
+fn dica(ui: &mut egui::Ui, c: &Cartao) {
+    if !c.lojas.is_empty() {
+        ui.label(c.lojas.join("\n"));
     }
-    resp.clicked()
+    if !c.campanhas.is_empty() {
+        ui.label(format!("promoção: {}", c.campanhas.join(" / ")));
+    }
+    ui.label(match c.quando.as_deref() {
+        Some(q) => format!("checado em {}", data_curta(q)),
+        None => "nunca checado".into(),
+    });
+}
+
+/// Selo curto no canto da foto; o texto completo fica na dica.
+fn selos(ui: &egui::Ui, pt: &egui::Painter, c: &Cartao, canto: egui::Pos2) {
+    if c.menor.is_none() {
+        if c.quando.is_some() {
+            selo(pt, canto, "sem estoque", CINZA_SELO);
+        }
+        return;
+    }
+    let (texto, cor, dica) = if let Some(d) = desconto(c) {
+        (
+            format!("−{d}%"),
+            VERDE,
+            format!("{d}% abaixo da média dos últimos 30 dias"),
+        )
+    } else if let Some(d) = acima_da_media(c) {
+        (
+            format!("+{d}%"),
+            CINZA_SELO,
+            format!("{d}% acima da média dos últimos 30 dias"),
+        )
+    } else {
+        return;
+    };
+    let r = selo(pt, canto, &texto, cor);
+    ui.interact(r, ui.scope_id().with(("selo", &c.barcode)), Sense::hover())
+        .on_hover_text(dica);
 }
 
 /// Cinza dos selos neutros (acima da media, sem estoque).
-const CINZA_SELO: Color32 = Color32::from_rgb(0x6A, 0x72, 0x82);
+const CINZA_SELO: Color32 = Color32::from_rgb(0x5B, 0x67, 0x85);
 
 /// Desenha o selo e devolve o retangulo ocupado.
 fn selo(pt: &egui::Painter, canto: egui::Pos2, texto: &str, cor: Color32) -> Rect {
-    let g = pt.layout_no_wrap(texto.to_string(), negrito(11.0), Color32::WHITE);
+    let g = pt.layout_no_wrap(texto.to_string(), negrito(12.0), Color32::WHITE);
     let r = Rect::from_min_size(canto, g.size() + vec2(12.0, 4.0));
     pt.rect_filled(r, CornerRadius::same(4), cor);
     pt.galley(canto + vec2(6.0, 2.0), g, Color32::WHITE);
     r
 }
 
-/// Minigrafico em degraus; pontos sem preco viram lacuna.
+/// Minigrafico em degraus; pontos sem preco viram lacuna. O preco de
+/// agora leva um ponto no fim da linha.
 pub fn degraus(pt: &egui::Painter, r: Rect, serie: &[PontoSerie], cor: Color32) {
     let pts: Vec<(f64, Option<i64>)> = serie
         .iter()
@@ -261,8 +228,15 @@ pub fn degraus(pt: &egui::Painter, r: Rect, serie: &[PontoSerie], cor: Color32) 
     let (x0, x1) = (pts[0].0, pts[pts.len() - 1].0);
     let dx = (x1 - x0).max(1e-9);
     let dy = (max - min).max(1) as f32;
+    let r = Rect::from_min_max(r.min, pos2(r.right() - 4.0, r.bottom()));
     let px = |x: f64| r.left() + ((x - x0) / dx) as f32 * r.width();
-    let py = |v: i64| r.bottom() - 2.0 - (v - min) as f32 / dy * (r.height() - 4.0);
+    let py = |v: i64| {
+        if max == min {
+            r.center().y
+        } else {
+            r.bottom() - 4.0 - (v - min) as f32 / dy * (r.height() - 8.0)
+        }
+    };
     let mut trecho: Vec<egui::Pos2> = Vec::new();
     let fechar = |t: &mut Vec<egui::Pos2>| {
         if t.len() >= 2 {
@@ -286,16 +260,25 @@ pub fn degraus(pt: &egui::Painter, r: Rect, serie: &[PontoSerie], cor: Color32) 
             None => fechar(&mut trecho),
         }
     }
+    if let Some((_, Some(v))) = pts.last() {
+        pt.circle_filled(pos2(r.right(), py(*v)), 3.5, cor);
+    }
     if trecho.len() == 1 {
         trecho.push(pos2(r.right(), trecho[0].y));
     }
     fechar(&mut trecho);
 }
 
-fn cortar(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
-    } else {
-        format!("{}…", s.chars().take(n - 1).collect::<String>())
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn cartoes_ocupam_a_linha_toda() {
+        for (largura, n) in [(1024.0, 3), (712.0, 2), (412.0, 1), (1640.0, 5), (250.0, 1)] {
+            let (k, w) = colunas(largura);
+            assert_eq!(k, n, "largura {largura}");
+            assert!((w * k as f32 + FOLGA * (k as f32 - 1.0) - largura).abs() < 0.5);
+        }
     }
 }

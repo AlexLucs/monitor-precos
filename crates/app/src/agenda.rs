@@ -392,7 +392,7 @@ struct Estado {
     copia_dia: Option<String>,
 }
 
-const SEM_LOJA: &str = "nenhuma loja ativa: escolha as lojas na aba Lojas";
+const SEM_LOJA: &str = "nenhuma loja ativa: escolha as lojas na tela Lojas";
 const SEM_PRODUTO: &str = "nenhum produto ativo para checar";
 
 fn rodar(
