@@ -48,18 +48,20 @@ com um clique.
 Os campos de texto aceitam colar (Ctrl+V ou botão direito → Colar); o texto colado é limpo
 de quebras de linha e caracteres invisíveis.
 
-### Abas
+### Telas
 
-| Aba | O que mostra |
+O menu fica à esquerda; em janela estreita, só com os ícones. No pé dele, o tema claro, escuro ou automático.
+
+| Tela | O que mostra |
 |---|---|
-| **Produtos** | Vitrine com o menor preço de cada produto agora. O selo verde (−11%) diz quanto o preço está abaixo da média dos últimos 30 dias; o cinza (+9%), quanto está acima. ▼▲ mostram a mudança desde o preço anterior. Ordena por maior desconto, mudança mais recente ou nome. |
+| **Produtos** | Vitrine com o menor preço de cada produto agora. O selo verde (−11%) diz quanto o preço está abaixo da média dos últimos 30 dias; o cinza (+9%), quanto está acima. A etiqueta amarela marca o menor preço dos últimos 30 dias. ▼▲ mostram quanto o preço mudou em 30 dias. Filtra por abaixo da média, menor em 30 dias, em promoção ou sem estoque e ordena por maior desconto, mudança mais recente ou nome. Passe o mouse no cartão para ver as lojas e a hora da checagem. |
 | **Histórico** | Gráfico do produto (7 dias a 1 ano, em R$ ou R$ por kg/L), preços de todas as lojas na última checagem (ou no ponto clicado) e resumo por dia. **Exportar** grava HTML e CSV com o nome, a data e a hora, sem trocar arquivos que já existem. |
 | **Comparar** | Até 8 produtos da mesma unidade no mesmo gráfico, por R$/kg ou R$/L. |
 | **Cadastro** | Busca, inclusão, edição e remoção de produtos (remover guarda o histórico, a menos que você marque para apagar). |
-| **Avisos** | Mudanças de preço, campanhas novas e produto sem estoque em todas as lojas. Mostra só os não lidos; **Mostrar todos** traz o resto. |
+| **Avisos** | Mudanças de preço, campanhas novas e produto sem estoque em todas as lojas. Mostra só os não lidos; **Todos** traz o resto. |
 | **Lojas** | Lojas monitoradas, ordem, distância e se entregam no seu CEP. |
 | **Ajustes** | Tema, intervalo geral, tempo mínimo entre avisos, repetição dos não confirmados, pausa dos avisos, alerta sonoro e volume, iniciar com o Windows, log em disco. |
-| **Estatísticas** | (ligue em Ajustes) Checagens por dia, erros e mudanças de preço em 1 semana, 15, 30 ou 90 dias. Clique numa coluna para ver só aquele dia; clique fora do gráfico para voltar. |
+| **Estatísticas** | Checagens por dia, erros e mudanças de preço em 1 semana, 15, 30 ou 90 dias. Clique numa coluna para ver só aquele dia; clique fora do gráfico para voltar. |
 | **Sobre** | Versão, atualizações, pastas, links e **Copiar informações** para relatar um problema. |
 
 ### Linha de status
@@ -76,7 +78,7 @@ se os avisos estão pausados.
   do tempo mínimo definido em Ajustes.
 - **Repetição:** um aviso não confirmado aparece de novo após 1 hora, até 3 vezes, só enquanto
   você usa o computador. Confirme clicando na notificação, no botão **Entendi** dela ou marcando
-  como lido na aba Avisos; fechar no X não confirma. Mude ou desligue em Ajustes.
+  como lido na tela Avisos; fechar no X não confirma. Mude ou desligue em Ajustes.
 - **Pausar:** em Ajustes ou no menu do ícone da bandeja (1, 3, 6, 12 horas ou até religar).
 - **Alerta sonoro:** em Ajustes → **adicionar som…**, escolha um arquivo wav, mp3, ogg ou
   flac e dê um nome. O app guarda uma cópia na pasta `sons` dos dados; o × ao lado do nome
@@ -95,7 +97,7 @@ você desligue isso em Ajustes).
 | Banco, log, `falha.txt` (erros graves), sons | `%LOCALAPPDATA%\Monitor de Preços` | pasta `dados` ao lado do `.exe` |
 | Cópias do banco | `copias` dentro da pasta dos dados | igual |
 
-Tudo pode ser aberto pela aba **Sobre**.
+Tudo pode ser aberto pela tela **Sobre**.
 
 ### O antivírus reclamou
 

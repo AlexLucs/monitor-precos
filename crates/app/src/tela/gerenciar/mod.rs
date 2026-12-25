@@ -16,11 +16,8 @@ use super::formulario::{
     AVISO_PADRAO, INTERVALO_PADRAO, REPETIR_MIN, REPETIR_VEZES, Tempo, UnidadeTempo, ler_medida,
     ler_preco, nome_limpo, texto_intervalo, texto_medida, texto_preco, validar_intervalo,
 };
-use super::tema::{AZUL, Paleta, Tema, VERDE, VERMELHO, negrito};
+use super::tema::{Paleta, Tema, VERDE, VERMELHO, negrito};
 use super::{Aba, App, Msg};
-
-/// Largura da primeira coluna dos Ajustes (as duas grades alinham).
-const COL_AJUSTES: f32 = 200.0;
 
 /// Chaves dos ajustes na tabela meta.
 pub const META_TEMA: &str = "tema";
@@ -500,7 +497,7 @@ impl App {
                             let r = crate::sistema::notificar(
                                 "Atualização disponível",
                                 &format!(
-                                    "Monitor de Preços {} — abra a aba Sobre para atualizar",
+                                    "Monitor de Preços {} — abra a tela Sobre para atualizar",
                                     n.versao
                                 ),
                                 None,
@@ -637,7 +634,10 @@ impl App {
                             .show(ui.ctx(), |ui| {
                                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                                     ui.set_max_width(420.0);
-                                    ui.label(RichText::new(&texto).color(VERMELHO));
+                                    ui.label(
+                                        RichText::new(&texto)
+                                            .color(super::tema::paleta(ui.ctx()).vermelho),
+                                    );
                                     if ui.button("Ok").clicked() {
                                         fechar = true;
                                         ui.ctx().data_mut(|d| d.insert_temp(id, false));

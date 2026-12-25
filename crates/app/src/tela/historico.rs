@@ -2,11 +2,13 @@
 
 use dados::{Cartao, PontoSerie, PrecosLojas};
 use eframe::egui::{self, Color32, RichText};
-use egui_plot::{HLine, HoverPosition, Line, LineStyle, Plot, PlotPoints, Points, Text};
+use egui_plot::{
+    FilledArea, HLine, HoverPosition, Line, LineStyle, Plot, PlotPoints, Points, Text,
+};
 use nucleo::valores::{Unidade, data_hora, reais};
 
 use super::modelo::{Dia, data_curta, dias, por_dia, por_unidade, unidade};
-use super::tema::{AZUL, LARANJA, Paleta, VERDE, VERMELHO, negrito};
+use super::tema::{AZUL, LARANJA, Paleta, negrito};
 
 pub const PERIODOS: [(i64, &str); 5] = [
     (7, "7 dias"),
@@ -16,16 +18,26 @@ pub const PERIODOS: [(i64, &str); 5] = [
     (365, "1 ano"),
 ];
 
-pub const CORES: [Color32; 8] = [
+/// Cores das linhas da comparacao; a primeira e a segunda mudam com o tema.
+const CORES: [Color32; 8] = [
     AZUL,
-    LARANJA,
-    VERDE,
-    VERMELHO,
-    Color32::from_rgb(0x8E, 0x44, 0xAD),
+    Color32::from_rgb(0xC2, 0x41, 0x0C),
     Color32::from_rgb(0x00, 0x96, 0x88),
-    Color32::from_rgb(0xB4, 0x53, 0x09),
+    Color32::from_rgb(0xD9, 0x2D, 0x6B),
+    Color32::from_rgb(0x8E, 0x44, 0xAD),
+    Color32::from_rgb(0x5D, 0x8C, 0x00),
+    Color32::from_rgb(0xB4, 0x7A, 0x09),
     Color32::from_rgb(0x64, 0x74, 0x8B),
 ];
+
+pub fn cor_da_linha(i: usize, p: &Paleta) -> Color32 {
+    match i % CORES.len() {
+        0 => p.preco,
+        // laranja da campanha: mais claro, le bem sobre o fundo escuro e o branco
+        1 if p.preco != AZUL => LARANJA,
+        i => CORES[i],
+    }
+}
 
 /// Valor do ponto na escala escolhida, em reais.
 fn valor(c: &Cartao, centavos: i64, por_un: bool) -> Option<f64> {
@@ -61,6 +73,39 @@ pub fn degraus(pts: &[(f64, Option<f64>)], agora: f64) -> Vec<([f64; 2], [f64; 2
     }
     segs.retain(|(a, b, _)| (a[0] - b[0]).abs() > 1e-9 || (a[1] - b[1]).abs() > 1e-9);
     segs
+}
+
+/// Trechos seguidos com preco, em degraus, para pintar a area sob a linha.
+fn areas(pts: &[(f64, Option<f64>)], agora: f64) -> Vec<(Vec<f64>, Vec<f64>)> {
+    let mut saida: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
+    let mut atual: (Vec<f64>, Vec<f64>) = Default::default();
+    let mut ant: Option<f64> = None;
+    for &(x, v) in pts {
+        if let Some(va) = ant {
+            atual.0.push(x);
+            atual.1.push(va);
+        }
+        match v {
+            Some(v) => {
+                if ant != Some(v) {
+                    atual.0.push(x);
+                    atual.1.push(v);
+                }
+            }
+            None if !atual.0.is_empty() => saida.push(std::mem::take(&mut atual)),
+            None => {}
+        }
+        ant = v;
+    }
+    if let Some(va) = ant {
+        atual
+            .0
+            .push(agora.max(atual.0.last().copied().unwrap_or(agora)));
+        atual.1.push(va);
+        saida.push(atual);
+    }
+    saida.retain(|a| a.0.len() > 1);
+    saida
 }
 
 /// Cada trecho e uma linha de 2 pontos: sem juncoes entre trechos, o desenho nunca
@@ -241,10 +286,24 @@ pub fn grafico_produto(
         })
         .collect();
     let grade = cor_grade(ui);
+    // folga em cima e embaixo para os textos de menor e maior nao tocarem a borda
+    let valores = || pontos.iter().map(|q| q.1).chain(alvo);
+    let (lo, hi) = (
+        valores().fold(f64::MAX, f64::min),
+        valores().fold(f64::MIN, f64::max),
+    );
+    let folga = ((hi - lo) * 0.16).max(0.05);
+    let limites = (lo <= hi).then_some((lo - folga, hi + folga));
+    let serie_xy: Vec<(f64, Option<f64>)> = serie
+        .iter()
+        .filter_map(|s| dias(&s.quando).map(|x| (x, s.menor.and_then(|m| valor(c, m, por_un)))))
+        .collect();
     linha_marcado(ui, id, p.texto, p.fraco);
     let r = Plot::new(("historico", c.barcode.clone()))
         .grid_color(grade)
-        .height(ui.available_height().clamp(220.0, 340.0))
+        .show_background(false)
+        .set_margin_fraction(egui::vec2(0.01, 0.0))
+        .height(270.0)
         .x_axis_formatter(|m, _| eixo_data(m.value))
         .y_axis_formatter(move |m, _| format!("{:.2}", m.value).replace('.', ","))
         .label_formatter(move |h| {
@@ -253,18 +312,34 @@ pub fn grafico_produto(
         })
         .allow_scroll(false)
         .show(ui, |pl| {
-            for l in linhas(&c.nome, c, serie, por_un, AZUL, agora) {
+            if let Some((base, topo)) = limites {
+                pl.add(
+                    Points::new(String::new(), vec![[x1, base], [x1, topo]])
+                        .radius(0.0)
+                        .color(Color32::TRANSPARENT)
+                        .allow_hover(false),
+                );
+                for (xs, ys) in areas(&serie_xy, agora) {
+                    let chao = vec![base; xs.len()];
+                    pl.add(
+                        FilledArea::new(String::new(), &xs, &chao, &ys)
+                            .fill_color(p.preco.gamma_multiply(0.12))
+                            .allow_hover(false),
+                    );
+                }
+            }
+            for l in linhas(&c.nome, c, serie, por_un, p.preco, agora) {
                 pl.line(l);
             }
             if let Some(a) = alvo {
                 pl.hline(
                     HLine::new("alvo", a)
-                        .color(VERDE)
+                        .color(p.verde)
                         .style(LineStyle::dashed_dense()),
                 );
             }
             let marcado_x = pl.ctx().data(|d| d.get_temp::<Alvo>(id)).map(|a| a.0);
-            for (ponto, cor, txt) in [(menor, VERDE, "menor"), (maior, VERMELHO, "maior")] {
+            for (ponto, cor, txt) in [(menor, p.verde, "menor"), (maior, p.vermelho, "maior")] {
                 if let Some((x, v, s)) = ponto {
                     if marcado_x == Some(*x) {
                         continue;
@@ -287,11 +362,15 @@ pub fn grafico_produto(
                             .size(13.0),
                         )
                         // perto da borda direita o rotulo vai para a esquerda do ponto
-                        .anchor(if *x > x0 + 0.75 * (x1 - x0) {
-                            egui::Align2::RIGHT_BOTTOM
-                        } else {
-                            egui::Align2::LEFT_BOTTOM
-                        }),
+                        // o menor escreve embaixo do ponto e o maior em cima, fora da linha
+                        .anchor(
+                            match (*x > x0 + 0.75 * (x1 - x0), txt == "menor") {
+                                (true, true) => egui::Align2::RIGHT_TOP,
+                                (false, true) => egui::Align2::LEFT_TOP,
+                                (true, false) => egui::Align2::RIGHT_BOTTOM,
+                                (false, false) => egui::Align2::LEFT_BOTTOM,
+                            },
+                        ),
                     );
                 }
             }
@@ -319,7 +398,8 @@ pub fn larguras_colunas(largura: f32, n: usize, primeira_larga: bool) -> Vec<f32
     }
     let util = (largura - super::FOLGA_BARRA - ESPACO_COL * (n as f32 - 1.0)).max(n as f32 * 60.0);
     if primeira_larga && n > 1 {
-        let outra = 110.0_f32;
+        // o nome da loja tem preferencia: as colunas de numeros encolhem ate 72
+        let outra = ((util - 270.0) / (n as f32 - 1.0)).clamp(72.0, 110.0);
         let primeira = (util - outra * (n as f32 - 1.0)).max(160.0);
         std::iter::once(primeira)
             .chain(std::iter::repeat_n(outra, n - 1))
@@ -344,6 +424,10 @@ fn cabecalho(ui: &mut egui::Ui, t: &str, largura: f32, p: &Paleta) {
 /// Precos de todas as lojas que tinham o produto numa checagem, como no feed antigo:
 /// menor preco em negrito, seta comparando com a checagem anterior da mesma loja.
 pub fn tabela_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta) {
+    quadro_tabela(ui, p, "tabela_lojas", |ui| conteudo_lojas(ui, c, pl, p));
+}
+
+fn conteudo_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta) {
     ui.label(
         RichText::new(format!("Lojas em {}", data_hora(&pl.quando)))
             .font(negrito(14.0))
@@ -380,7 +464,7 @@ pub fn tabela_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta)
                         RichText::new(t).color(p.texto)
                     }
                 };
-                ui.label(forte(l.nome.clone()));
+                ui.add(egui::Label::new(forte(l.nome.clone())).truncate());
                 match l.de.filter(|d| *d > l.por) {
                     Some(d) => ui.label(RichText::new(reais(d)).strikethrough().color(p.fraco)),
                     None => ui.label(""),
@@ -390,11 +474,11 @@ pub fn tabela_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta)
                     ui.label(forte(reais(l.por)));
                     match l.anterior {
                         Some(a) if l.por < a => {
-                            ui.label(RichText::new("▼").color(VERDE))
+                            ui.label(RichText::new("▼").color(p.verde))
                                 .on_hover_text(format!("antes R$ {}", reais(a)));
                         }
                         Some(a) if l.por > a => {
-                            ui.label(RichText::new("▲").color(VERMELHO))
+                            ui.label(RichText::new("▲").color(p.vermelho))
                                 .on_hover_text(format!("antes R$ {}", reais(a)));
                         }
                         _ => {}
@@ -442,19 +526,11 @@ pub fn grafico_comparar(ui: &mut egui::Ui, itens: &[(&Cartao, &[PontoSerie])], p
         .collect();
     let cor_texto = p.texto;
     let grade = cor_grade(ui);
-    // legenda fora da area das linhas
-    ui.horizontal_wrapped(|ui| {
-        for (i, (c, _)) in itens.iter().enumerate() {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-            ui.painter()
-                .circle_filled(r.center(), 5.0, CORES[i % CORES.len()]);
-            ui.label(RichText::new(&c.nome).color(p.texto));
-            ui.add_space(10.0);
-        }
-    });
     linha_marcado(ui, id, p.texto, p.fraco);
     let r = Plot::new("comparar")
         .grid_color(grade)
+        .show_background(false)
+        .height(320.0)
         .x_axis_formatter(|m, _| eixo_data(m.value))
         .y_axis_formatter(|m, _| format!("{:.2}", m.value).replace('.', ","))
         .label_formatter(|h| {
@@ -468,7 +544,7 @@ pub fn grafico_comparar(ui: &mut egui::Ui, itens: &[(&Cartao, &[PontoSerie])], p
         .allow_scroll(false)
         .show(ui, |pl| {
             for (i, (c, s)) in itens.iter().enumerate() {
-                for l in linhas(&c.nome, c, s, true, CORES[i % CORES.len()], agora) {
+                for l in linhas(&c.nome, c, s, true, cor_da_linha(i, p), agora) {
                     pl.line(l);
                 }
             }
@@ -477,7 +553,29 @@ pub fn grafico_comparar(ui: &mut egui::Ui, itens: &[(&Cartao, &[PontoSerie])], p
     tratar_clique(&r, id, &alvos);
 }
 
+/// Quadro branco em volta das tabelas do historico.
+fn quadro_tabela(ui: &mut egui::Ui, p: &Paleta, id: &str, f: impl FnOnce(&mut egui::Ui)) {
+    super::pecas::quadro(p)
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            // janela muito estreita: a tabela rola de lado dentro do quadro
+            egui::ScrollArea::horizontal().id_salt(id).show(ui, f);
+        });
+}
+
 pub fn tabela(ui: &mut egui::Ui, c: &Cartao, serie: &[PontoSerie], p: &Paleta) {
+    quadro_tabela(ui, p, "tabela_dias", |ui| {
+        ui.label(
+            RichText::new("Dia a dia")
+                .font(negrito(14.0))
+                .color(p.texto),
+        );
+        conteudo_dias(ui, c, serie, p)
+    });
+}
+
+fn conteudo_dias(ui: &mut egui::Ui, c: &Cartao, serie: &[PontoSerie], p: &Paleta) {
     let dias_: Vec<Dia> = por_dia(serie);
     let r = |v: Option<i64>| {
         v.map(|v| format!("R$ {}", reais(v)))
@@ -542,6 +640,21 @@ mod testes {
             Some(0)
         );
         assert_eq!(mais_perto(&alvos, egui::pos2(50.0, 0.0), tela, 14.0), None);
+    }
+
+    #[test]
+    fn area_para_onde_falta_preco() {
+        let pts = [
+            (0.0, Some(2.0)),
+            (1.0, Some(3.0)),
+            (2.0, None),
+            (3.0, Some(1.0)),
+        ];
+        let a = areas(&pts, 4.0);
+        assert_eq!(a.len(), 2, "sem estoque separa as areas");
+        assert_eq!(a[0].0, [0.0, 1.0, 1.0, 2.0]);
+        assert_eq!(a[0].1, [2.0, 2.0, 3.0, 3.0]);
+        assert_eq!(a[1], (vec![3.0, 4.0], vec![1.0, 1.0]));
     }
 
     #[test]

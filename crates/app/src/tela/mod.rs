@@ -9,6 +9,7 @@ pub mod gerenciar;
 pub mod historico;
 pub mod modelo;
 mod paineis;
+mod pecas;
 mod sobre;
 pub mod tema;
 pub mod vitrine;
@@ -19,12 +20,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use dados::{Banco, Cartao, PontoSerie};
-use eframe::egui::{self, Color32, CornerRadius, RichText};
+use eframe::egui::{self, Color32, RichText};
 
 use crate::agenda::{Agenda, Evento, Pedido};
 use crate::sistema::{self, ItemBandeja};
-use modelo::{Ordem, filtrar, ordenar, unidade};
-use tema::{AZUL, AZUL_ESCURO, Tema, negrito};
+use modelo::{Filtro, Ordem, filtrar, ordenar, unidade};
+use pecas::Icone;
+use tema::{AMARELO, AZUL, ETIQUETA_TEXTO, Tema, negrito};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Aba {
@@ -37,6 +39,33 @@ enum Aba {
     Ajustes,
     Estatisticas,
     Sobre,
+}
+
+/// O menu, na ordem: acompanhar, cadastrar e o resto.
+const MENU: [&[(Aba, Icone, &str)]; 3] = [
+    &[
+        (Aba::Produtos, Icone::Produtos, "Produtos"),
+        (Aba::Historico, Icone::Historico, "Histórico"),
+        (Aba::Comparar, Icone::Comparar, "Comparar"),
+        (Aba::Avisos, Icone::Avisos, "Avisos"),
+    ],
+    &[
+        (Aba::Cadastro, Icone::Cadastro, "Cadastro"),
+        (Aba::Lojas, Icone::Lojas, "Lojas"),
+    ],
+    &[
+        (Aba::Estatisticas, Icone::Estatisticas, "Estatísticas"),
+        (Aba::Ajustes, Icone::Ajustes, "Ajustes"),
+        (Aba::Sobre, Icone::Sobre, "Sobre"),
+    ],
+];
+
+/// Abaixo desta largura de janela o menu mostra so os icones.
+const LARGURA_MENU_CHEIO: f32 = 900.0;
+
+/// Altura de cada item do menu para os nove, as duas divisas e o tema caberem.
+fn altura_item(livre: f32) -> f32 {
+    ((livre - 2.0 * 15.0 - 36.0) / 9.0 - 2.0).clamp(18.0, 36.0)
 }
 
 struct Info {
@@ -72,6 +101,7 @@ pub struct App {
     tema: Tema,
     busca: String,
     ordem: Ordem,
+    filtro: Filtro,
     cartoes: Vec<Cartao>,
     info: Option<Info>,
     carregando: bool,
@@ -281,6 +311,7 @@ impl App {
             tema: Tema::Claro,
             busca: String::new(),
             ordem: Ordem::Desconto,
+            filtro: Filtro::Todos,
             cartoes: Vec::new(),
             info: None,
             carregando: false,
@@ -583,145 +614,279 @@ impl App {
         self.tentar_em = Some(std::time::Instant::now() + Duration::from_secs(5));
     }
 
-    fn topo(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        egui::Panel::top("topo")
-            .exact_size(64.0)
+    /// Menu lateral: checar, as telas em tres grupos e o tema. Em janela estreita fica so
+    /// com os icones; em janela baixa as linhas encolhem para caber tudo.
+    fn menu_lateral(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &tema::Paleta) {
+        let estreito = ctx.content_rect().width() < LARGURA_MENU_CHEIO;
+        let largura = if estreito { 60.0 } else { 208.0 };
+        egui::Panel::left(if estreito { "menu_icones" } else { "menu" })
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(largura)
             .frame(
                 egui::Frame::new()
-                    .fill(AZUL)
-                    .inner_margin(egui::Margin::symmetric(20, 0)),
+                    .fill(p.menu)
+                    .inner_margin(egui::Margin::symmetric(if estreito { 9 } else { 12 }, 12)),
             )
             .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.label(
-                        RichText::new("Monitor de Preços")
-                            .font(negrito(20.0))
-                            .color(Color32::WHITE),
-                    );
-                    ui.add_space(12.0);
-                    if let Some(i) = &self.info {
-                        let local = if i.tem_local {
-                            "localização salva"
-                        } else {
-                            "sem localização"
-                        };
+                ui.spacing_mut().item_spacing.y = 2.0;
+                if !estreito {
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
                         ui.label(
-                            RichText::new(format!("{} lojas · {local}", i.lojas))
-                                .color(Color32::WHITE)
-                                .size(13.0),
+                            RichText::new("Monitor de Preços")
+                                .font(negrito(18.0))
+                                .color(Color32::WHITE),
                         );
-                    }
-                    if let Some(n) = &self.ger.novidade {
-                        ui.add_space(8.0);
-                        let b = egui::Button::new(
-                            RichText::new(format!("Versão {} disponível", n.versao))
-                                .color(Color32::WHITE)
-                                .size(13.0),
-                        )
-                        .fill(tema::VERDE);
-                        if ui
-                            .add(b)
-                            .on_hover_text("abre a aba Sobre para atualizar")
-                            .clicked()
-                        {
-                            self.aba = Aba::Sobre;
-                            self.ger.perguntar_atualizacao = true;
-                            self.ger.erro_atualizacao = None;
-                        }
-                    }
-                    ui.add_space(12.0);
-                    let botao = 150.0;
-                    let largura = (ui.available_width() - botao - 24.0).max(120.0);
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.busca)
-                            .hint_text("Buscar nos produtos monitorados")
-                            .char_limit(formulario::LIMITE_CAMPO)
-                            .desired_width(largura)
-                            .margin(egui::Margin::symmetric(10, 8)),
-                    );
-                    campo::menu(&r, &mut self.busca, formulario::LIMITE_CAMPO);
-                    let texto = if self.checando {
-                        "Checando…"
-                    } else {
-                        "Checar agora"
-                    };
-                    let b = egui::Button::new(RichText::new(texto).font(negrito(14.0)).color(AZUL))
-                        .fill(Color32::WHITE)
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(egui::vec2(botao, 38.0));
-                    if ui.add_enabled(!self.checando, b).clicked() {
-                        self.checar_agora(ctx);
-                    }
-                });
-            });
-        egui::Panel::top("abas")
-            .exact_size(42.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(AZUL_ESCURO)
-                    .inner_margin(egui::Margin::symmetric(20, 0)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let avisos = if self.ger.nao_lidos > 0 {
-                        format!("Avisos ({})", self.ger.nao_lidos)
-                    } else {
-                        "Avisos".to_string()
-                    };
-                    for (aba, nome) in [
-                        (Aba::Produtos, "Produtos"),
-                        (Aba::Historico, "Histórico"),
-                        (Aba::Comparar, "Comparar"),
-                        (Aba::Cadastro, "Cadastro"),
-                        (Aba::Avisos, avisos.as_str()),
-                        (Aba::Lojas, "Lojas"),
-                        (Aba::Estatisticas, "Estatísticas"),
-                        (Aba::Ajustes, "Ajustes"),
-                        (Aba::Sobre, "Sobre"),
-                    ] {
-                        let ativo = self.aba == aba;
-                        let t = RichText::new(nome).size(14.0).color(Color32::WHITE);
-                        let t = if ativo { t.font(negrito(14.0)) } else { t };
-                        // desenho proprio: o botao do egui muda a margem ao passar o mouse
-                        let galeria = egui::WidgetText::from(t).into_galley(
-                            ui,
-                            Some(egui::TextWrapMode::Extend),
-                            f32::INFINITY,
-                            egui::TextStyle::Button,
-                        );
-                        let tam = egui::vec2(galeria.size().x + 24.0, 42.0);
-                        let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::click());
-                        let fundo = if ativo {
-                            Color32::from_black_alpha(40)
-                        } else if resp.hovered() {
-                            Color32::from_white_alpha(18)
-                        } else {
-                            Color32::TRANSPARENT
-                        };
-                        ui.painter().rect_filled(rect, 4.0, fundo);
-                        let pos = rect.center() - galeria.size() / 2.0;
-                        ui.painter().galley(pos, galeria, Color32::WHITE);
-                        if resp
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            self.aba = aba;
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        egui::ComboBox::from_id_salt("tema")
-                            .selected_text(RichText::new(format!("Tema: {}", self.tema.texto())))
-                            .show_ui(ui, |ui| {
-                                for t in Tema::TODOS {
-                                    if ui.selectable_value(&mut self.tema, t, t.texto()).clicked() {
-                                        t.aplicar(ctx);
-                                        self.gravar_tema(ctx, t);
-                                    }
-                                }
-                            });
                     });
-                });
+                    ui.add_space(8.0);
+                }
+                self.botao_checar(ui, ctx, estreito);
+                if !estreito {
+                    self.aviso_versao(ui);
+                }
+                ui.add_space(8.0);
+                let h = altura_item(ui.available_height());
+                for (i, grupo) in MENU.iter().enumerate() {
+                    if i > 0 {
+                        let (r, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 13.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().hline(
+                            r.shrink2(egui::vec2(8.0, 0.0)).x_range(),
+                            r.center().y,
+                            egui::Stroke::new(1.0, Color32::from_white_alpha(70)),
+                        );
+                    }
+                    for (aba, icone, nome) in grupo.iter() {
+                        self.item_menu(ui, p, (*aba, *icone, nome), h, estreito);
+                    }
+                }
+                self.escolha_tema(ui, ctx, p, estreito);
             });
+    }
+
+    fn botao_checar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, estreito: bool) {
+        let texto = if self.checando {
+            "Checando…"
+        } else {
+            "Checar agora"
+        };
+        let (r, resp) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), 38.0),
+            if self.checando {
+                egui::Sense::hover()
+            } else {
+                egui::Sense::click()
+            },
+        );
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !self.checando, texto));
+        let fundo = if self.checando {
+            Color32::from_white_alpha(170)
+        } else if resp.hovered() || resp.has_focus() {
+            Color32::from_rgb(0xE1, 0xE9, 0xFB)
+        } else {
+            Color32::WHITE
+        };
+        ui.painter().rect_filled(r, 6.0, fundo);
+        if !estreito {
+            ui.painter().text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                texto,
+                negrito(14.5),
+                AZUL,
+            );
+        } else if self.checando {
+            egui::Spinner::new().color(AZUL).paint_at(
+                ui,
+                egui::Rect::from_center_size(r.center(), egui::vec2(20.0, 20.0)),
+            );
+        } else {
+            let q = egui::Rect::from_center_size(r.center(), egui::vec2(20.0, 20.0));
+            pecas::icone(ui.painter(), q, Icone::Checar, AZUL);
+        }
+        let resp = if estreito {
+            resp.on_hover_text(texto)
+        } else {
+            resp
+        };
+        if resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            self.checar_agora(ctx);
+        }
+    }
+
+    /// "Versao x disponivel": abre a tela Sobre ja com a pergunta.
+    fn aviso_versao(&mut self, ui: &mut egui::Ui) {
+        let Some(n) = &self.ger.novidade else {
+            return;
+        };
+        ui.add_space(4.0);
+        let b = egui::Button::new(
+            RichText::new(format!("Versão {} disponível", n.versao))
+                .font(negrito(13.0))
+                .color(ETIQUETA_TEXTO),
+        )
+        .fill(AMARELO)
+        .min_size(egui::vec2(ui.available_width(), 30.0));
+        if ui
+            .add(b)
+            .on_hover_text("abre a tela Sobre para atualizar")
+            .clicked()
+        {
+            self.aba = Aba::Sobre;
+            self.ger.perguntar_atualizacao = true;
+            self.ger.erro_atualizacao = None;
+        }
+    }
+
+    fn item_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &tema::Paleta,
+        (aba, icone, nome): (Aba, Icone, &str),
+        h: f32,
+        estreito: bool,
+    ) {
+        let ativo = self.aba == aba;
+        let (r, resp) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, ativo, nome));
+        let pt = ui.painter();
+        if ativo {
+            pt.rect_filled(r, 6.0, p.menu_aberto);
+        } else if resp.hovered() || resp.has_focus() {
+            pt.rect_filled(r, 6.0, Color32::from_white_alpha(28));
+        }
+        let lado = 19.0_f32.min(h - 4.0);
+        let x = if estreito {
+            r.center().x
+        } else {
+            r.left() + 20.0
+        };
+        let q = egui::Rect::from_center_size(egui::pos2(x, r.center().y), egui::Vec2::splat(lado));
+        pecas::icone(pt, q, icone, Color32::WHITE);
+        if !estreito {
+            let fonte = if ativo {
+                negrito(14.5)
+            } else {
+                egui::FontId::proportional(14.5)
+            };
+            pt.text(
+                egui::pos2(r.left() + 40.0, r.center().y),
+                egui::Align2::LEFT_CENTER,
+                nome,
+                fonte,
+                Color32::WHITE,
+            );
+        }
+        // etiqueta amarela: avisos nao lidos ou versao nova (janela estreita)
+        let selo = match aba {
+            Aba::Avisos if self.ger.nao_lidos > 99 => "99+".to_string(),
+            Aba::Avisos if self.ger.nao_lidos > 0 => self.ger.nao_lidos.to_string(),
+            Aba::Sobre if estreito && self.ger.novidade.is_some() => "1".to_string(),
+            _ => String::new(),
+        };
+        if !selo.is_empty() {
+            let g = pt.layout_no_wrap(
+                selo,
+                negrito(if estreito { 10.5 } else { 12.0 }),
+                ETIQUETA_TEXTO,
+            );
+            let tam = g.size() + egui::vec2(if estreito { 7.0 } else { 12.0 }, 2.0);
+            let tam = egui::vec2(tam.x.max(tam.y), tam.y);
+            let centro = if estreito {
+                r.center() + egui::vec2(11.0, -8.0)
+            } else {
+                egui::pos2(r.right() - 10.0 - tam.x / 2.0, r.center().y)
+            };
+            let s = egui::Rect::from_center_size(centro, tam);
+            pt.rect_filled(s, tam.y / 2.0, AMARELO);
+            pt.galley(s.center() - g.size() / 2.0, g, ETIQUETA_TEXTO);
+        }
+        let resp = if estreito {
+            resp.on_hover_text(nome)
+        } else {
+            resp
+        };
+        if resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            self.aba = aba;
+        }
+    }
+
+    /// Tema no pe do menu: claro, escuro e automatico (na janela estreita, um botao que
+    /// alterna os tres).
+    fn escolha_tema(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &tema::Paleta,
+        estreito: bool,
+    ) {
+        let sobra = ui.available_height() - 30.0;
+        ui.add_space(sobra.max(0.0));
+        let mut novo = None;
+        let desenha = |ui: &mut egui::Ui, t: Tema, w: f32, marcado: bool| {
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::RadioButton, true, marcado, t.texto())
+            });
+            let pt = ui.painter();
+            if marcado {
+                pt.rect_filled(r, 5.0, p.menu_aberto);
+            } else if resp.hovered() || resp.has_focus() {
+                pt.rect_filled(r, 5.0, Color32::from_white_alpha(28));
+            }
+            let q = egui::Rect::from_center_size(r.center(), egui::Vec2::splat(17.0));
+            match t {
+                Tema::Claro => pecas::icone(pt, q, Icone::Sol, Color32::WHITE),
+                Tema::Escuro => pecas::icone(pt, q, Icone::Lua, Color32::WHITE),
+                Tema::Automatico => {
+                    pt.text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Auto",
+                        egui::FontId::proportional(13.0),
+                        Color32::WHITE,
+                    );
+                }
+            }
+            resp.on_hover_text(format!("tema: {}", t.texto().to_lowercase()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+        };
+        if estreito {
+            let w = ui.available_width();
+            if desenha(ui, self.tema, w, false) {
+                let i = Tema::TODOS
+                    .iter()
+                    .position(|t| *t == self.tema)
+                    .unwrap_or(0);
+                novo = Some(Tema::TODOS[(i + 1) % Tema::TODOS.len()]);
+            }
+        } else {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let w = (ui.available_width() - 8.0) / 3.0;
+                for t in Tema::TODOS {
+                    if desenha(ui, t, w, self.tema == t) && self.tema != t {
+                        novo = Some(t);
+                    }
+                }
+            });
+        }
+        if let Some(t) = novo {
+            self.tema = t;
+            t.aplicar(ctx);
+            self.gravar_tema(ctx, t);
+        }
     }
 }
 
@@ -768,13 +933,13 @@ impl eframe::App for App {
             sistema::esconder(self.janela);
         }
         self.icone_aviso(ctx);
-        self.topo(ui, ctx);
         let p = tema::paleta(ctx);
+        self.menu_lateral(ui, ctx, &p);
         egui::Panel::bottom("status")
             .frame(
                 egui::Frame::new()
                     .fill(p.cartao)
-                    .inner_margin(egui::Margin::symmetric(20, 4)),
+                    .inner_margin(egui::Margin::symmetric(24, 4)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -815,7 +980,7 @@ impl eframe::App for App {
             .frame(
                 egui::Frame::new()
                     .fill(p.fundo)
-                    .inner_margin(egui::Margin::symmetric(20, 16)),
+                    .inner_margin(egui::Margin::symmetric(24, 18)),
             )
             .show(ui, |ui| match self.aba {
                 Aba::Produtos => self.produtos(ui, &p),
@@ -1190,6 +1355,17 @@ pub fn abrir(
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn menu_tem_todas_as_telas_e_cabe_na_janela_minima() {
+        let n: usize = MENU.iter().map(|g| g.len()).sum();
+        assert_eq!(n, 9);
+        // janela minima (400) sem margens, titulo, botao e aviso de versao
+        let livre = 400.0 - 24.0 - 34.0 - 40.0 - 38.0 - 10.0;
+        let usado = 9.0 * (altura_item(livre) + 2.0) + 30.0 + 36.0;
+        assert!(usado <= livre + 0.5, "{usado} > {livre}");
+        assert_eq!(altura_item(700.0), 36.0);
+    }
 
     #[test]
     fn primeira_maiuscula() {

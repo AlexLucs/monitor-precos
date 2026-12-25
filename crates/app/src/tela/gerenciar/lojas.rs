@@ -1,6 +1,7 @@
 //! Aba Lojas: lojas da regiao pelo CEP, ligar e ordenar.
 
 use super::*;
+use crate::tela::pecas::{self, Icone};
 
 impl App {
     pub(in crate::tela) fn aba_lojas(
@@ -9,16 +10,14 @@ impl App {
         ctx: &egui::Context,
         p: &Paleta,
     ) {
-        ui.label(RichText::new("Lojas").font(negrito(20.0)).color(p.texto));
-        ui.label(
-            RichText::new(
-                "Informe o CEP para ver as lojas da sua região. Marque as que quer monitorar e \
-                 use as setas para a ordem. Lojas de outras regiões entram por \"Escolher entre todas as lojas\".",
-            )
-            .color(p.fraco),
-        );
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        let ativas = self.ger.lojas.iter().filter(|l| l.loja.ativa).count();
+        let sub = if ativas == 1 {
+            "1 monitorada".to_string()
+        } else {
+            format!("{ativas} monitoradas")
+        };
+        pecas::titulo(ui, p, "Lojas", &sub, |_| {});
+        ui.horizontal_wrapped(|ui| {
             ui.label("CEP");
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.ger.cep)
@@ -31,8 +30,7 @@ impl App {
             if ui
                 .add_enabled(
                     pode,
-                    egui::Button::new(RichText::new("Buscar lojas").color(Color32::WHITE))
-                        .fill(AZUL),
+                    pecas::principal("Buscar lojas"),
                 )
                 .clicked()
             {
@@ -51,15 +49,14 @@ impl App {
             if self.ger.buscando_lojas {
                 ui.spinner();
             }
+            if ui
+                .button("Escolher entre todas as lojas")
+                .on_hover_text("a lista completa do site, por estado e cidade; as escolhidas são checadas mesmo sem entregar no seu CEP")
+                .clicked()
+            {
+                self.abrir_catalogo(ctx);
+            }
         });
-        ui.add_space(4.0);
-        if ui
-            .button("Escolher entre todas as lojas")
-            .on_hover_text("a lista completa do site, por estado e cidade; as escolhidas são checadas mesmo sem entregar no seu CEP")
-            .clicked()
-        {
-            self.abrir_catalogo(ctx);
-        }
         self.janela_catalogo(ctx, p);
         self.janela_remover_loja(ctx, p);
         let mut remover: Option<(String, String)> = None;
@@ -67,78 +64,97 @@ impl App {
         let n = self.ger.lojas.len();
         let mut mover: Option<(usize, usize)> = None;
         let mut mudou = false;
-        crate::tela::ate_a_borda(ui, 50.0, |ui| {
-            use egui_extras::{Column, TableBuilder};
-            let altura = ui.available_height();
-            TableBuilder::new(ui)
-                .id_salt("grade_lojas")
-                .striped(true)
-                .max_scroll_height(altura)
-                .min_scrolled_height(0.0)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::auto().at_least(60.0))
-                .column(Column::auto().at_least(80.0))
-                .column(Column::remainder().at_least(200.0).clip(true))
-                .column(Column::auto().at_least(90.0))
-                .column(Column::auto().at_least(110.0))
-                .column(Column::exact(36.0))
-                .column(Column::exact(crate::tela::FOLGA_BARRA))
-                .header(24.0, |mut h| {
-                    for t in ["Ordem", "Monitorar", "Loja", "Distância", "Situação", "", ""] {
-                        h.col(|ui| {
-                            ui.label(RichText::new(t).strong().color(p.fraco));
-                        });
+        if n == 0 {
+            ui.label(
+                RichText::new("Nenhuma loja ainda. Informe o CEP para ver as da sua região.")
+                    .color(p.fraco),
+            );
+        } else {
+            pecas::quadro(p)
+                .inner_margin(egui::Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    use egui_extras::{Column, TableBuilder};
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    // sobra o rodape com Salvar embaixo do quadro
+                    let altura = ui.available_height() - 40.0 - 56.0;
+                    let ver_km = ui.available_width() >= 480.0;
+                    let mut t = TableBuilder::new(ui)
+                        .id_salt(("grade_lojas", ver_km))
+                        .auto_shrink([false, true])
+                        .max_scroll_height(altura.max(80.0))
+                        .min_scrolled_height(0.0)
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .column(Column::exact(60.0))
+                        .column(Column::exact(72.0))
+                        .column(Column::remainder().at_least(80.0).clip(true))
+                        ;
+                    if ver_km {
+                        t = t.column(Column::exact(76.0));
                     }
-                })
-                .body(|mut corpo| {
-                    for (i, l) in self.ger.lojas.iter_mut().enumerate() {
-                        corpo.row(26.0, |mut r| {
-                            r.col(|ui| {
-                                if ui.add_enabled(i > 0, egui::Button::new("▲").small()).clicked() {
-                                    mover = Some((i, i - 1));
+                    t
+                        .column(Column::exact(86.0))
+                        .column(Column::exact(28.0 + 24.0))
+                        .header(28.0, |mut h| {
+                            for t in ["Ordem", "Monitorar", "Loja", "Distância", "Situação", ""] {
+                                if t == "Distância" && !ver_km {
+                                    continue;
                                 }
-                                if ui.add_enabled(i + 1 < n, egui::Button::new("▼").small()).clicked() {
-                                    mover = Some((i, i + 1));
+                                h.col(|ui| {
+                                    ui.label(RichText::new(t).size(12.5).color(p.fraco));
+                                });
+                            }
+                        })
+                        .body(|corpo| {
+                            corpo.rows(42.0, n, |mut r| {
+                                let i = r.index();
+                                let l = &mut self.ger.lojas[i];
+                                r.col(|ui| {
+                                    pecas::divisa_celula(ui, p);
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    if pecas::botao_icone(ui, p, Icone::Subir, "subir", i > 0).clicked() {
+                                        mover = Some((i, i - 1));
+                                    }
+                                    if pecas::botao_icone(ui, p, Icone::Descer, "descer", i + 1 < n).clicked() {
+                                        mover = Some((i, i + 1));
+                                    }
+                                });
+                                r.col(|ui| {
+                                    pecas::divisa_celula(ui, p);
+                                    let nome = format!("monitorar {}", l.loja.nome);
+                                    mudou |= pecas::chave(ui, &mut l.loja.ativa, &nome).changed();
+                                });
+                                r.col(|ui| {
+                                    pecas::divisa_celula(ui, p);
+                                    let cor = if l.loja.ativa { p.texto } else { p.fraco };
+                                    ui.add(egui::Label::new(RichText::new(&l.loja.nome).color(cor)).truncate());
+                                });
+                                if ver_km {
+                                r.col(|ui| {
+                                    pecas::divisa_celula(ui, p);
+                                    let km = l.distancia.map(|d| format!("{d:.1} km").replace('.', ","));
+                                    ui.label(RichText::new(km.unwrap_or("—".into())).color(p.fraco));
+                                });
                                 }
+                                r.col(|ui| {
+                                    pecas::divisa_celula(ui, p);
+                                    if l.disponivel {
+                                        ui.label(RichText::new("entrega").color(p.verde));
+                                    } else {
+                                        ui.label(RichText::new("não entrega").color(p.vermelho)).on_hover_text(
+                                            "não entrega no seu CEP; se estiver ligada, o preço é checado do mesmo jeito",
+                                        );
+                                    }
+                                });
+                                r.col(|ui| {
+                                    pecas::divisa_celula(ui, p);
+                                    if pecas::botao_icone(ui, p, Icone::Remover, "remover esta loja da lista", true).clicked() {
+                                        remover = Some((l.loja.market_id.clone(), l.loja.nome.clone()));
+                                    }
+                                });
                             });
-                            r.col(|ui| {
-                                mudou |= ui.checkbox(&mut l.loja.ativa, "").changed();
-                            });
-                            r.col(|ui| {
-                                ui.label(RichText::new(&l.loja.nome).color(if l.loja.ativa { p.texto } else { p.fraco }));
-                            });
-                            r.col(|ui| {
-                                ui.label(
-                                    RichText::new(l.distancia.map(|d| format!("{:.1} km", d).replace('.', ",")).unwrap_or("—".into()))
-                                        .color(p.fraco),
-                                );
-                            });
-                            r.col(|ui| {
-                                if l.disponivel {
-                                    ui.label(RichText::new("entrega").color(VERDE));
-                                } else {
-                                    ui.label(RichText::new("não entrega").color(VERMELHO)).on_hover_text(
-                                        "não entrega no seu CEP; se estiver marcada, o preço é checado do mesmo jeito",
-                                    );
-                                }
-                            });
-                            r.col(|ui| {
-                                if ui
-                                    .small_button(RichText::new("×").color(VERMELHO))
-                                    .on_hover_text("remover esta loja da lista")
-                                    .clicked()
-                                {
-                                    remover = Some((l.loja.market_id.clone(), l.loja.nome.clone()));
-                                }
-                            });
-                            r.col(|_| {});
                         });
-                    }
                 });
-            if n == 0 {
-                ui.label(RichText::new("nenhuma loja ainda; busque pelo CEP").color(p.fraco));
-            }
-        });
+        }
         if remover.is_some() {
             self.ger.loja_remover = remover;
         }
@@ -151,14 +167,10 @@ impl App {
         }
         ui.add_space(8.0);
         let ativas = self.ger.lojas.iter().filter(|l| l.loja.ativa).count();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let pode = self.ger.lojas_alteradas && !self.ger.gravando;
             if ui
-                .add_enabled(
-                    pode,
-                    egui::Button::new(RichText::new("Salvar lojas").color(Color32::WHITE))
-                        .fill(AZUL),
-                )
+                .add_enabled(pode, pecas::principal("Salvar lojas"))
                 .clicked()
             {
                 // monitoradas primeiro, na ordem escolhida
@@ -177,7 +189,14 @@ impl App {
                 self.ger.lojas = self.ger.lojas_db.clone();
                 self.ger.lojas_alteradas = false;
             }
-            ui.label(RichText::new(format!("{ativas} monitoradas")).color(p.fraco));
+            ui.label(
+                RichText::new(if self.ger.lojas_alteradas {
+                    "Há mudanças por salvar."
+                } else {
+                    "Ligue as lojas que quer monitorar e use as setas para a ordem."
+                })
+                .color(p.fraco),
+            );
         });
     }
 
@@ -214,7 +233,7 @@ impl App {
             return;
         };
         let (mut adicionar, mut fechar) = (false, false);
-        let r = egui::Modal::new(egui::Id::unique("catalogo")).show(ctx, |ui| {
+        let r = pecas::janela(ctx, "catalogo").show(ctx, |ui| {
             ui.set_width(640.0);
             ui.label(RichText::new("Todas as lojas").font(negrito(18.0)));
             ui.label(
@@ -231,7 +250,7 @@ impl App {
                 });
             }
             if let Some(e) = &c.erro {
-                ui.label(RichText::new(e).color(VERMELHO));
+                ui.label(RichText::new(e).color(p.vermelho));
             }
             if let Some(lojas) = &c.lojas {
                 let mut ufs: Vec<&str> = lojas.iter().map(|l| l.uf.as_str()).collect();
@@ -331,14 +350,10 @@ impl App {
                 adicionar = ui
                     .add_enabled(
                         n > 0,
-                        egui::Button::new(
-                            RichText::new(match n {
-                                0 | 1 => "Adicionar loja".to_string(),
-                                _ => format!("Adicionar {n} lojas"),
-                            })
-                            .color(Color32::WHITE),
-                        )
-                        .fill(AZUL),
+                        pecas::principal(&match n {
+                            0 | 1 => "Adicionar loja".to_string(),
+                            _ => format!("Adicionar {n} lojas"),
+                        }),
                     )
                     .clicked();
                 fechar = ui.button("Cancelar").clicked();
@@ -399,7 +414,7 @@ impl App {
             return;
         };
         let (mut ok, mut fechar) = (false, false);
-        let r = egui::Modal::new(egui::Id::unique("remover_loja")).show(ctx, |ui| {
+        let r = pecas::janela(ctx, "remover_loja").show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(RichText::new(format!("Remover a loja {nome} da lista?")).font(negrito(18.0)));
             ui.add_space(4.0);
@@ -412,9 +427,7 @@ impl App {
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ok = ui
-                    .button(RichText::new("Remover").color(VERMELHO))
-                    .clicked();
+                ok = ui.add(pecas::perigo("Remover")).clicked();
                 fechar = ui.button("Cancelar").clicked();
             });
         });
