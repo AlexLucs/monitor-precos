@@ -25,6 +25,7 @@ use eframe::egui::{self, Color32, RichText};
 use crate::agenda::{Agenda, Evento, Pedido};
 use crate::sistema::{self, ItemBandeja};
 use modelo::{Filtro, Ordem, filtrar, ordenar, unidade};
+use nucleo::valores::{Escala, Unidade};
 use pecas::Icone;
 use tema::{AMARELO, AZUL, ETIQUETA_TEXTO, Tema, negrito};
 
@@ -1080,20 +1081,17 @@ pub fn extensao(url: &str) -> &'static str {
     }
 }
 
-/// Pontos de um produto em centavos (ou centavos por unidade) para exportar.
-fn serie_exportar(c: &Cartao, serie: &[PontoSerie], por_un: bool) -> crate::exportar::Serie {
+/// Pontos de um produto em centavos (na escala `esc`, se houver) para exportar.
+fn serie_exportar(c: &Cartao, serie: &[PontoSerie], esc: Option<Escala>) -> crate::exportar::Serie {
     crate::exportar::Serie {
         nome: c.nome.clone(),
         barcode: c.barcode.clone(),
         pontos: serie
             .iter()
             .map(|p| {
-                let v = p.menor.and_then(|m| {
-                    if por_un {
-                        modelo::por_unidade(c, m)
-                    } else {
-                        Some(m)
-                    }
+                let v = p.menor.and_then(|m| match esc {
+                    Some(e) => modelo::por_escala(c, m, e),
+                    None => Some(m),
                 });
                 (p.quando.clone(), v)
             })

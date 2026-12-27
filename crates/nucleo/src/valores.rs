@@ -28,6 +28,64 @@ pub struct Medida {
     pub unidade: Unidade,
 }
 
+/// Embalagem de ate 500 ml ou 500 g e mostrada por 100 ml / 100 g.
+const LIMITE_PEQUENA: f64 = 0.5;
+
+/// Escala em que o preco por medida e mostrado: a unidade base (L, kg, un) ou um decimo
+/// dela (100 ml, 100 g). So exibicao: comparacao, avisos e banco usam a unidade base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Escala {
+    unidade: Unidade,
+    pequena: bool,
+}
+
+impl Escala {
+    /// Sempre a unidade base (granel e preco que ja vem por kg/L).
+    pub fn base(unidade: Unidade) -> Escala {
+        Escala {
+            unidade,
+            pequena: false,
+        }
+    }
+
+    pub fn da_medida(m: Medida) -> Escala {
+        Escala {
+            unidade: m.unidade,
+            pequena: m.unidade != Unidade::Un && m.valor > 0.0 && m.valor <= LIMITE_PEQUENA,
+        }
+    }
+
+    /// Escala unica para varios produtos: a pequena so se todos forem pequenos.
+    pub fn comum(escalas: impl IntoIterator<Item = Escala>) -> Option<Escala> {
+        escalas.into_iter().reduce(|a, b| Escala {
+            unidade: a.unidade,
+            pequena: a.pequena && b.pequena,
+        })
+    }
+
+    pub fn sigla(self) -> &'static str {
+        match (self.unidade, self.pequena) {
+            (Unidade::L, true) => "100 ml",
+            (Unidade::Kg, true) => "100 g",
+            (u, _) => u.sigla(),
+        }
+    }
+
+    /// Preco da embalagem nesta escala, em centavos; None com medida zero ou negativa.
+    pub fn da_embalagem(self, preco: i64, valor: f64) -> Option<i64> {
+        (valor > 0.0).then(|| (preco as f64 / (valor * self.partes())).round() as i64)
+    }
+
+    /// Preco por kg/L nesta escala, em centavos.
+    pub fn da_base(self, preco: i64) -> i64 {
+        (preco as f64 / self.partes()).round() as i64
+    }
+
+    fn partes(self) -> f64 {
+        if self.pequena { 10.0 } else { 1.0 }
+    }
+}
+
 /// Numero da API: numero JSON ou texto ("9,90"). Booleano, nulo e nao finito nao sao numero.
 pub fn num(v: &Value) -> Option<f64> {
     let f = match v {
@@ -177,6 +235,48 @@ mod testes {
             valor: v,
             unidade: u,
         })
+    }
+
+    #[test]
+    fn escala_pequena_ate_500() {
+        let e = |valor, unidade| Escala::da_medida(Medida { valor, unidade });
+        assert_eq!(e(0.1, Unidade::L).sigla(), "100 ml");
+        assert_eq!(e(0.5, Unidade::L).sigla(), "100 ml");
+        assert_eq!(e(0.501, Unidade::L).sigla(), "L");
+        assert_eq!(e(0.09, Unidade::Kg).sigla(), "100 g");
+        assert_eq!(e(1.0, Unidade::Kg).sigla(), "kg");
+        assert_eq!(e(0.3, Unidade::Un).sigla(), "un");
+        assert_eq!(e(0.0, Unidade::L).sigla(), "L");
+        assert_eq!(Escala::base(Unidade::Kg).sigla(), "kg");
+    }
+
+    #[test]
+    fn escala_converte_em_centavos() {
+        let pequena = Escala::da_medida(Medida {
+            valor: 0.2,
+            unidade: Unidade::L,
+        });
+        // Zero-Cal: 8,59 em 100 ml e 14,89 em 200 ml
+        assert_eq!(pequena.da_embalagem(859, 0.1), Some(859));
+        assert_eq!(pequena.da_embalagem(1489, 0.2), Some(745));
+        assert_eq!(pequena.da_embalagem(859, 0.0), None);
+        assert_eq!(pequena.da_base(8590), 859);
+        let litro = Escala::base(Unidade::L);
+        assert_eq!(litro.da_embalagem(859, 0.1), Some(8590));
+        assert_eq!(litro.da_base(8590), 8590);
+    }
+
+    #[test]
+    fn escala_comum_so_e_pequena_se_todas_forem() {
+        let p = Escala::da_medida(Medida {
+            valor: 0.1,
+            unidade: Unidade::L,
+        });
+        let g = Escala::base(Unidade::L);
+        assert_eq!(Escala::comum([p, p]), Some(p));
+        assert_eq!(Escala::comum([p, g]), Some(g));
+        assert_eq!(Escala::comum([g, p]), Some(g));
+        assert_eq!(Escala::comum([]), None);
     }
 
     #[test]

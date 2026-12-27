@@ -55,8 +55,8 @@ O menu fica à esquerda; em janela estreita, só com os ícones. No pé dele, o 
 | Tela | O que mostra |
 |---|---|
 | **Produtos** | Vitrine com o menor preço de cada produto agora. O selo verde (−11%) diz quanto o preço está abaixo da média dos últimos 30 dias; o cinza (+9%), quanto está acima. A etiqueta amarela marca o menor preço dos últimos 30 dias. ▼▲ mostram quanto o preço mudou em 30 dias. Filtra por abaixo da média, menor em 30 dias, em promoção ou sem estoque e ordena por maior desconto, mudança mais recente ou nome. Passe o mouse no cartão para ver as lojas e a hora da checagem. |
-| **Histórico** | Gráfico do produto (7 dias a 1 ano, em R$ ou R$ por kg/L), preços de todas as lojas na última checagem (ou no ponto clicado) e resumo por dia. **Exportar** grava HTML e CSV com o nome, a data e a hora, sem trocar arquivos que já existem. |
-| **Comparar** | Até 8 produtos da mesma unidade no mesmo gráfico, por R$/kg ou R$/L. |
+| **Histórico** | Gráfico do produto (7 dias a 1 ano, em R$ ou R$ por kg, L, 100 g ou 100 ml), preços de todas as lojas na última checagem (ou no ponto clicado) e resumo por dia. **Exportar** grava HTML e CSV com o nome, a data e a hora, sem trocar arquivos que já existem. |
+| **Comparar** | Até 8 produtos da mesma unidade no mesmo gráfico, por R$/kg ou R$/L (por 100 g ou 100 ml quando todos são embalagens de até 500 g ou 500 ml). |
 | **Cadastro** | Busca, inclusão, edição e remoção de produtos (remover guarda o histórico, a menos que você marque para apagar). |
 | **Avisos** | Mudanças de preço, campanhas novas e produto sem estoque em todas as lojas. Mostra só os não lidos; **Todos** traz o resto. |
 | **Lojas** | Lojas monitoradas, ordem, distância e se entregam no seu CEP. |

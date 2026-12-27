@@ -1,7 +1,7 @@
 //! Regras das telas sem egui: textos, desconto, variacao, ordem, filtro e serie.
 
 use dados::{Cartao, PontoSerie};
-use nucleo::valores::{Unidade, normalizar, reais};
+use nucleo::valores::{Escala, Unidade, normalizar, reais};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ordem {
@@ -134,25 +134,33 @@ pub fn unidade(c: &Cartao) -> Option<Unidade> {
     }
 }
 
-/// Preco por unidade do cartao, em centavos (granel: o proprio menor).
-pub fn por_unidade(c: &Cartao, preco: i64) -> Option<i64> {
-    if c.granel {
-        return Some(preco);
+/// Escala do preco por medida do cartao: 100 ml / 100 g na embalagem pequena. No granel o
+/// preco ja vem por kg/L e continua assim.
+pub fn escala(c: &Cartao) -> Option<Escala> {
+    match c.medida {
+        Some(m) if !c.granel => Some(Escala::da_medida(m)),
+        _ => unidade(c).map(Escala::base),
     }
-    let m = c.medida.filter(|m| m.valor > 0.0)?;
-    Some((preco as f64 / m.valor).round() as i64)
 }
 
-/// Texto pequeno ao lado do preco: "/kg" no granel, "5,50/L" com medida.
+/// Preco na escala pedida, em centavos (granel: o preco ja e por kg/L).
+pub fn por_escala(c: &Cartao, preco: i64, e: Escala) -> Option<i64> {
+    if c.granel {
+        return Some(e.da_base(preco));
+    }
+    e.da_embalagem(preco, c.medida?.valor)
+}
+
+/// Texto pequeno ao lado do preco: "/kg" no granel, "5,50/L" ou "8,59/100 ml" com medida.
 pub fn texto_unidade(c: &Cartao) -> String {
-    let (Some(m), Some(u)) = (c.menor, unidade(c)) else {
+    let (Some(m), Some(e)) = (c.menor, escala(c)) else {
         return String::new();
     };
     if c.granel {
-        return format!("/{}", u.sigla());
+        return format!("/{}", e.sigla());
     }
-    match por_unidade(c, m) {
-        Some(p) if u != Unidade::Un => format!("{}/{}", reais(p), u.sigla()),
+    match por_escala(c, m, e) {
+        Some(p) if unidade(c) != Some(Unidade::Un) => format!("{}/{}", reais(p), e.sigla()),
         _ => String::new(),
     }
 }
@@ -385,9 +393,26 @@ pub(crate) mod testes {
             unidade: Unidade::Kg,
         });
         assert_eq!(texto_unidade(&g), "/kg");
-        assert_eq!(por_unidade(&g, 10989), Some(10989));
+        let kg = Escala::base(Unidade::Kg);
+        assert_eq!(por_escala(&g, 10989, kg), Some(10989));
+        // porcao pequena a granel continua por kg
+        g.medida = Some(Medida {
+            valor: 0.3,
+            unidade: Unidade::Kg,
+        });
+        assert_eq!(texto_unidade(&g), "/kg");
         g.medida = None;
         assert_eq!(texto_unidade(&g), "/kg");
+        let mut z = cartao("Zero-Cal", Some(1489), None);
+        z.medida = Some(Medida {
+            valor: 0.2,
+            unidade: Unidade::L,
+        });
+        assert_eq!(texto_unidade(&z), "7,45/100 ml");
+        // ao lado de um produto grande, volta para o litro
+        let comum = Escala::comum([&z, &c].into_iter().filter_map(escala)).expect("escala");
+        assert_eq!(comum.sigla(), "L");
+        assert_eq!(por_escala(&z, 1489, comum), Some(7445));
     }
 
     #[test]

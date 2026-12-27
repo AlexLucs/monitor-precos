@@ -5,9 +5,9 @@ use eframe::egui::{self, Color32, RichText};
 use egui_plot::{
     FilledArea, HLine, HoverPosition, Line, LineStyle, Plot, PlotPoints, Points, Text,
 };
-use nucleo::valores::{Unidade, data_hora, reais};
+use nucleo::valores::{Escala, Unidade, data_hora, reais};
 
-use super::modelo::{Dia, data_curta, dias, por_dia, por_unidade, unidade};
+use super::modelo::{Dia, data_curta, dias, escala, por_dia, por_escala, unidade};
 use super::tema::{AZUL, LARANJA, Paleta, negrito};
 
 pub const PERIODOS: [(i64, &str); 5] = [
@@ -39,12 +39,11 @@ pub fn cor_da_linha(i: usize, p: &Paleta) -> Color32 {
     }
 }
 
-/// Valor do ponto na escala escolhida, em reais.
-fn valor(c: &Cartao, centavos: i64, por_un: bool) -> Option<f64> {
-    let v = if por_un {
-        por_unidade(c, centavos)?
-    } else {
-        centavos
+/// Valor do ponto na escala escolhida (None = preco da embalagem), em reais.
+fn valor(c: &Cartao, centavos: i64, esc: Option<Escala>) -> Option<f64> {
+    let v = match esc {
+        Some(e) => por_escala(c, centavos, e)?,
+        None => centavos,
     };
     Some(v as f64 / 100.0)
 }
@@ -114,13 +113,13 @@ fn linhas(
     nome: &str,
     c: &Cartao,
     serie: &[PontoSerie],
-    por_un: bool,
+    esc: Option<Escala>,
     cor: Color32,
     agora: f64,
 ) -> Vec<Line<'static>> {
     let pts: Vec<(f64, Option<f64>)> = serie
         .iter()
-        .filter_map(|p| dias(&p.quando).map(|x| (x, p.menor.and_then(|m| valor(c, m, por_un)))))
+        .filter_map(|p| dias(&p.quando).map(|x| (x, p.menor.and_then(|m| valor(c, m, esc)))))
         .collect();
     let segs = degraus(&pts, agora);
     let primeiro = segs.iter().position(|s| !s.2).unwrap_or(0);
@@ -240,21 +239,19 @@ pub fn grafico_produto(
     ui: &mut egui::Ui,
     c: &Cartao,
     serie: &[PontoSerie],
-    por_un: bool,
+    esc: Option<Escala>,
     p: &Paleta,
 ) -> Option<i64> {
     let agora = agora_dias();
-    let un = unidade(c).map(Unidade::sigla).unwrap_or("un");
-    let rotulo = if por_un {
-        format!("R$/{un}")
-    } else {
-        "R$".into()
+    let rotulo = match esc {
+        Some(e) => format!("R$/{}", e.sigla()),
+        None => "R$".into(),
     };
     let pontos: Vec<(f64, f64, &PontoSerie)> = serie
         .iter()
         .filter_map(|s| {
             let x = dias(&s.quando)?;
-            let v = valor(c, s.menor?, por_un)?;
+            let v = valor(c, s.menor?, esc)?;
             Some((x, v, s))
         })
         .collect();
@@ -268,9 +265,9 @@ pub fn grafico_produto(
         .max(agora);
     // preco sempre igual: so um marcador
     let maior = maior.filter(|m| menor.is_none_or(|n| (m.1 - n.1).abs() > 1e-9));
-    let alvo = c.alvo.and_then(|a| valor(c, a, por_un));
+    let alvo = c.alvo.and_then(|a| valor(c, a, esc));
     let cor_texto = p.texto;
-    let id = egui::Id::unique(("marcado", c.barcode.as_str(), por_un));
+    let id = egui::Id::unique(("marcado", c.barcode.as_str(), esc));
     let alvos: Vec<Alvo> = pontos
         .iter()
         .map(|(x, v, s)| {
@@ -296,7 +293,7 @@ pub fn grafico_produto(
     let limites = (lo <= hi).then_some((lo - folga, hi + folga));
     let serie_xy: Vec<(f64, Option<f64>)> = serie
         .iter()
-        .filter_map(|s| dias(&s.quando).map(|x| (x, s.menor.and_then(|m| valor(c, m, por_un)))))
+        .filter_map(|s| dias(&s.quando).map(|x| (x, s.menor.and_then(|m| valor(c, m, esc)))))
         .collect();
     linha_marcado(ui, id, p.texto, p.fraco);
     let r = Plot::new(("historico", c.barcode.clone()))
@@ -328,7 +325,7 @@ pub fn grafico_produto(
                     );
                 }
             }
-            for l in linhas(&c.nome, c, serie, por_un, p.preco, agora) {
+            for l in linhas(&c.nome, c, serie, esc, p.preco, agora) {
                 pl.line(l);
             }
             if let Some(a) = alvo {
@@ -437,12 +434,12 @@ fn conteudo_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta) {
         ui.label(RichText::new("Nenhuma loja tinha o produto nesta checagem").color(p.fraco));
         return;
     }
-    let un = unidade(c).filter(|u| *u != Unidade::Un);
+    let esc = escala(c).filter(|_| unidade(c) != Some(Unidade::Un));
     // o menor e na base de comparacao: no granel, o menor por kg, nao a menor porcao
     let menor = pl.linhas.iter().map(|l| l.por_cmp).min();
     let mut cab = vec!["Loja".to_string(), "De".into(), "Por".into()];
-    if let Some(u) = un {
-        cab.push(format!("R$/{}", u.sigla()));
+    if let Some(e) = esc {
+        cab.push(format!("R$/{}", e.sigla()));
     }
     cab.push("Estoque".into());
     let larguras = larguras_colunas(ui.available_width(), cab.len(), true);
@@ -484,11 +481,11 @@ fn conteudo_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta) {
                         _ => {}
                     }
                 });
-                if un.is_some() {
+                if let Some(e) = esc {
                     let v = if pl.por_unidade {
-                        Some(l.por_cmp)
+                        Some(e.da_base(l.por_cmp))
                     } else {
-                        por_unidade(c, l.por)
+                        por_escala(c, l.por, e)
                     };
                     ui.label(forte(v.map(reais).unwrap_or_default()));
                 }
@@ -502,15 +499,21 @@ fn conteudo_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta) {
         });
 }
 
-pub fn grafico_comparar(ui: &mut egui::Ui, itens: &[(&Cartao, &[PontoSerie])], p: &Paleta) {
+/// `esc` e a escala comum aos produtos da comparacao.
+pub fn grafico_comparar(
+    ui: &mut egui::Ui,
+    itens: &[(&Cartao, &[PontoSerie])],
+    esc: Option<Escala>,
+    p: &Paleta,
+) {
     let agora = agora_dias();
-    let id = egui::Id::unique("marcado_comparar");
+    let id = egui::Id::unique(("marcado_comparar", esc));
     let alvos: Vec<Alvo> = itens
         .iter()
         .flat_map(|(c, s)| {
             s.iter().filter_map(move |p| {
                 let x = dias(&p.quando)?;
-                let v = valor(c, p.menor?, true)?;
+                let v = valor(c, p.menor?, esc)?;
                 Some((
                     x,
                     v,
@@ -544,7 +547,7 @@ pub fn grafico_comparar(ui: &mut egui::Ui, itens: &[(&Cartao, &[PontoSerie])], p
         .allow_scroll(false)
         .show(ui, |pl| {
             for (i, (c, s)) in itens.iter().enumerate() {
-                for l in linhas(&c.nome, c, s, true, cor_da_linha(i, p), agora) {
+                for l in linhas(&c.nome, c, s, esc, cor_da_linha(i, p), agora) {
                     pl.line(l);
                 }
             }
