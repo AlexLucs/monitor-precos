@@ -134,8 +134,9 @@ Linha de comando (`monitor-precos --help`): `--checar`, `--resumo`, `--importar 
 
 Estrutura: `crates/nucleo` (regras de preço e aviso), `crates/mateus` (API do site),
 `crates/dados` (banco SQLite), `crates/app` (janela, agenda, bandeja). O CI
-([App](.github/workflows/app.yml)) roda fmt, clippy e testes no Windows e gera o
-instalador; o workflow [Versão](.github/workflows/versao.yml) publica uma Release.
+([App](.github/workflows/app.yml)) roda fmt, clippy e testes no Windows a cada PR; pelo
+botão **Run workflow**, gera o `.exe` e o instalador de teste, guardados por 7 dias. O
+workflow [Versão](.github/workflows/versao.yml) publica uma Release.
 
 ## Licença
 
