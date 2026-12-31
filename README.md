@@ -136,6 +136,8 @@ O tema também muda no pé do menu: claro, escuro ou automático.
 
 ## Avisos e sons
 
+![Notificação do Windows com o preço antigo, o novo e a loja](docs/imagens/notificacao.png)
+
 - O app avisa no Windows quando o menor preço sobe ou cai, quando aparece uma campanha e quando o
   produto fica sem estoque em todas as lojas. Avisos próximos chegam juntos, numa notificação só.
 - **Repetição:** um aviso não confirmado aparece de novo após 1 hora, até 3 vezes, só enquanto você
