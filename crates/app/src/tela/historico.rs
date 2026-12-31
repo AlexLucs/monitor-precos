@@ -375,6 +375,11 @@ fn tratar_mouse(
             Apontado::Anterior(i) => Some(nova(&alvos[i])),
             Apontado::Fora => None,
         };
+        // um produto so: a ultima checagem ja e o que aparece sem nada marcado
+        let ultima = alvos.last().filter(|u| u.barcode == alvos[0].barcode);
+        if marca.as_ref().map(|m| m.checagem) == ultima.map(|u| u.checagem) {
+            *marca = None;
+        }
         r.response.ctx.request_repaint();
     }
     if let Some(pos) = r.response.hover_pos()
@@ -561,7 +566,7 @@ fn conteudo_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta) {
             .color(p.texto),
     );
     if pl.linhas.is_empty() {
-        ui.label(RichText::new("Nenhuma loja vendia o produto nesta checagem").color(p.fraco));
+        ui.label(RichText::new("Nenhuma loja com o produto à venda nesta checagem").color(p.fraco));
         return;
     }
     let esc = escala(c).filter(|_| unidade(c) != Some(Unidade::Un));

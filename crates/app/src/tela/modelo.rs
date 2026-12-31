@@ -120,6 +120,16 @@ pub fn texto_sem_preco(c: &Cartao) -> &'static str {
     }
 }
 
+/// O mesmo em poucas letras, para listas.
+pub fn sem_preco_curto(c: &Cartao) -> &'static str {
+    match (&c.quando, c.sem_produto) {
+        (None, _) => "nunca checado",
+        (_, true) => "sem o produto",
+        _ if c.sem_resposta > 0 => "aguardando lojas",
+        _ => "sem estoque",
+    }
+}
+
 /// Texto de um ponto sem preco do historico.
 pub fn falta(sem_produto: bool) -> &'static str {
     if sem_produto {

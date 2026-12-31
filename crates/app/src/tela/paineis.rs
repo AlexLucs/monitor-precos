@@ -131,7 +131,7 @@ impl App {
                         .galley(egui::pos2(x, r.top() + 6.0), g, p.texto);
                     let preco = match (c.menor, &c.quando) {
                         (Some(m), _) => format!("R$ {}", nucleo::valores::reais(m)),
-                        (None, Some(_)) => "sem estoque".into(),
+                        (None, Some(_)) => modelo::sem_preco_curto(c).into(),
                         (None, None) => "nunca checado".into(),
                     };
                     ui.painter().text(
@@ -425,8 +425,12 @@ impl App {
             None => "até 8 produtos da mesma unidade".into(),
         };
         let tem = !self.comparar.is_empty();
+        // janela estreita: o periodo vai para uma linha so dele
+        let estreita = ui.available_width() < 520.0;
         let (exportar, limpar) = pecas::titulo(ui, p, "Comparar", &sub, |ui| {
-            self.escolha_periodo(ui, p);
+            if !estreita {
+                self.escolha_periodo(ui, p);
+            }
             let exportar = ui
                 .add_enabled(tem, egui::Button::new("Exportar"))
                 .on_hover_text("grava o gráfico em .html e os pontos em .csv")
@@ -437,6 +441,10 @@ impl App {
                 .clicked();
             (exportar, limpar)
         });
+        if estreita {
+            self.escolha_periodo(ui, p);
+            ui.add_space(8.0);
+        }
         if limpar {
             self.comparar.clear();
             self.marca = None;
@@ -546,7 +554,7 @@ impl App {
                     let agora = match preco.and_then(|(m, e)| modelo::por_escala(c, m, e)) {
                         Some(v) => format!("agora R$ {}", nucleo::valores::reais(v)),
                         None if c.menor.is_some() => "sem medida cadastrada".into(),
-                        None => "sem estoque".into(),
+                        None => modelo::sem_preco_curto(c).into(),
                     };
                     ui.painter().text(
                         egui::pos2(x, r.bottom() - 11.0),

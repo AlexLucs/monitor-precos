@@ -200,13 +200,9 @@ fn dica(ui: &mut egui::Ui, c: &Cartao) {
 /// Selo curto no canto da foto; o texto completo fica na dica.
 fn selos(ui: &egui::Ui, pt: &egui::Painter, c: &Cartao, canto: egui::Pos2) {
     if c.menor.is_none() {
-        if c.quando.is_some() && c.sem_resposta == 0 {
-            let t = if c.sem_produto {
-                "sem o produto"
-            } else {
-                "sem estoque"
-            };
-            selo(pt, canto, t, CINZA_SELO);
+        // sem o produto em nenhuma loja, o texto ao lado da foto ja diz
+        if c.quando.is_some() && c.sem_resposta == 0 && !c.sem_produto {
+            selo(pt, canto, "sem estoque", CINZA_SELO);
         }
         return;
     }
