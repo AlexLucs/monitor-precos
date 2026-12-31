@@ -24,6 +24,12 @@ Abra a página de [Releases](../../releases/latest) e baixe um dos dois arquivos
 Na primeira vez, o Windows pode mostrar **"O Windows protegeu o computador"**, porque o arquivo não
 tem assinatura digital paga. Clique em **Mais informações** e depois em **Executar assim mesmo**.
 
+<img src="docs/imagens/smartscreen-1.png" alt="Aviso do Windows com o link Mais informações" width="380"> <img src="docs/imagens/smartscreen-2.png" alt="O mesmo aviso, com o botão Executar assim mesmo" width="380">
+
+No instalador, escolha se quer um atalho na área de trabalho e clique em **Avançar**.
+
+<img src="docs/imagens/instalador.png" alt="Instalador, com a opção de criar atalho na área de trabalho" width="520">
+
 ## Primeiros passos
 
 ### 1. Escolha as lojas
@@ -145,6 +151,8 @@ Se não aparecer, clique na setinha **^** ao lado do relógio.
 
 - **Clique esquerdo:** abre a janela.
 - **Clique direito:** Abrir, Checar agora, Pausar avisos e **Sair**, que encerra de verdade.
+
+![Menu do ícone: Abrir, Checar agora, Pausar avisos e Sair](docs/imagens/bandeja.png)
 
 ## Atualizar
 
