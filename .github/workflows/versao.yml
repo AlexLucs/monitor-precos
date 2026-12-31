@@ -25,6 +25,9 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       VERSAO: ${{ inputs.versao }}
+      # Iguais no app.yml, para o cache servir aos dois
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,6 +64,27 @@ jobs:
           cd instalador/saida
           sha256sum *.exe > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      # O cache da main e o unico que todos os PRs enxergam. A Release so guarda, nunca usa:
+      # o .exe publicado e sempre compilado do zero.
+      # So as dependencias externas e a versao do Rust: trocar o numero do app nao perde o cache
+      - name: Chave do cache
+        id: chave
+        run: |
+          DEPS=$(grep -E '^(source|checksum) = ' Cargo.lock | tr -d '\r' | sha256sum | cut -c1-16)
+          RUST=$(rustc --version | cut -d' ' -f2)
+          echo "chave=cargo-$RUNNER_OS-$RUST-$DEPS" >> "$GITHUB_OUTPUT"
+
+      - name: Já existe cache?
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.chave.outputs.chave }}
+          lookup-only: true
 
       - name: Changelog
         run: |
@@ -118,6 +142,18 @@ jobs:
           path: release/
           if-no-files-found: error
           retention-days: 7
+
+      # Por ultimo: uma falha aqui nao impede a Release
+      - name: Guarda o cache para os PRs
+        if: steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.chave.outputs.chave }}
 
   publicar:
     needs: gerar
