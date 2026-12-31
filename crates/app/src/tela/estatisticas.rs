@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use dados::{Banco, Estatisticas};
 use eframe::egui::{self, Color32, RichText};
 use egui_plot::{Bar, BarChart, Plot};
-use nucleo::valores::{data_hora, reais};
+use nucleo::valores::{contar, data_hora, reais};
 
 use super::pecas;
 use super::tema::{Paleta, negrito};
@@ -55,6 +55,10 @@ const FOLGA_NUMEROS: f32 = 16.0;
 fn grade_numeros(largura: f32) -> (usize, f32) {
     let n = ((largura / 175.0).floor() as usize).clamp(2, 5);
     (n, (largura - FOLGA_NUMEROS * (n as f32 - 1.0)) / n as f32)
+}
+
+fn qtd(n: i64, um: &str, varios: &str) -> String {
+    contar(usize::try_from(n).unwrap_or(0), um, varios)
 }
 
 /// "3 min", "2 h 5 min", "4 dias 3 h".
@@ -286,8 +290,9 @@ impl App {
                                 "Mudanças de preço",
                                 (e.quedas_periodo + e.altas_periodo).to_string(),
                                 format!(
-                                    "{} quedas · {} altas\n{mais_mudou}",
-                                    e.quedas_periodo, e.altas_periodo
+                                    "{} · {}\n{mais_mudou}",
+                                    qtd(e.quedas_periodo, "queda", "quedas"),
+                                    qtd(e.altas_periodo, "alta", "altas")
                                 ),
                             ),
                         ],
@@ -534,7 +539,11 @@ fn contagens(ui: &mut egui::Ui, p: &Paleta, e: &Estatisticas) {
     pecas::grupo(ui, p, "Produtos, lojas e avisos", |ui| {
         pecas::par(ui, p, "Produtos ativos", &e.produtos_ativos.to_string());
         pecas::par(ui, p, "Lojas ativas", &e.lojas_ativas.to_string());
-        let avisos = format!("{} ({} não lidos)", e.avisos, e.nao_lidos);
+        let avisos = format!(
+            "{} ({})",
+            e.avisos,
+            qtd(e.nao_lidos, "não lido", "não lidos")
+        );
         pecas::par(ui, p, "Avisos", &avisos);
         pecas::par(
             ui,

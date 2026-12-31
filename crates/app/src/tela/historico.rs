@@ -2,12 +2,12 @@
 
 use dados::{Cartao, PontoSerie, PrecosLojas};
 use eframe::egui::{self, Color32, RichText};
-use egui_plot::{
-    FilledArea, HLine, HoverPosition, Line, LineStyle, Plot, PlotPoints, Points, Text,
-};
-use nucleo::valores::{Unidade, data_hora, reais};
+use egui_plot::{FilledArea, HLine, Line, LineStyle, Plot, PlotPoints, Points, Text};
+use nucleo::valores::{Escala, Unidade, data_hora, reais};
 
-use super::modelo::{Dia, data_curta, dias, por_dia, por_unidade, unidade};
+use super::modelo::{
+    Dia, agora_dias, data_curta, dias, escala, falta, por_dia, por_escala, unidade,
+};
 use super::tema::{AZUL, LARANJA, Paleta, negrito};
 
 pub const PERIODOS: [(i64, &str); 5] = [
@@ -19,7 +19,7 @@ pub const PERIODOS: [(i64, &str); 5] = [
 ];
 
 /// Cores das linhas da comparacao; a primeira e a segunda mudam com o tema.
-const CORES: [Color32; 8] = [
+pub const CORES: [Color32; 8] = [
     AZUL,
     Color32::from_rgb(0xC2, 0x41, 0x0C),
     Color32::from_rgb(0x00, 0x96, 0x88),
@@ -39,14 +39,17 @@ pub fn cor_da_linha(i: usize, p: &Paleta) -> Color32 {
     }
 }
 
-/// Valor do ponto na escala escolhida, em reais.
-fn valor(c: &Cartao, centavos: i64, por_un: bool) -> Option<f64> {
-    let v = if por_un {
-        por_unidade(c, centavos)?
-    } else {
-        centavos
-    };
-    Some(v as f64 / 100.0)
+/// Preco na escala escolhida (None = preco da embalagem), em centavos.
+pub fn na_escala(c: &Cartao, centavos: i64, esc: Option<Escala>) -> Option<i64> {
+    match esc {
+        Some(e) => por_escala(c, centavos, e),
+        None => Some(centavos),
+    }
+}
+
+/// O mesmo, em reais, para desenhar.
+fn valor(c: &Cartao, centavos: i64, esc: Option<Escala>) -> Option<f64> {
+    na_escala(c, centavos, esc).map(|v| v as f64 / 100.0)
 }
 
 /// Trechos do grafico em degraus: (inicio, fim, tracejado). So horizontais e verticais;
@@ -114,13 +117,13 @@ fn linhas(
     nome: &str,
     c: &Cartao,
     serie: &[PontoSerie],
-    por_un: bool,
+    esc: Option<Escala>,
     cor: Color32,
     agora: f64,
 ) -> Vec<Line<'static>> {
     let pts: Vec<(f64, Option<f64>)> = serie
         .iter()
-        .filter_map(|p| dias(&p.quando).map(|x| (x, p.menor.and_then(|m| valor(c, m, por_un)))))
+        .filter_map(|p| dias(&p.quando).map(|x| (x, p.menor.and_then(|m| valor(c, m, esc)))))
         .collect();
     let segs = degraus(&pts, agora);
     let primeiro = segs.iter().position(|s| !s.2).unwrap_or(0);
@@ -152,79 +155,238 @@ fn eixo_data(x: f64) -> String {
         .unwrap_or_default()
 }
 
-fn posicao(h: &HoverPosition<'_>) -> egui_plot::PlotPoint {
-    match h {
-        HoverPosition::NearDataPoint { position, .. } | HoverPosition::Elsewhere { position } => {
-            *position
+/// Ponto marcado num grafico, guardado na janela. Vale enquanto o produto dele e o periodo
+/// estiverem na tela.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Marca {
+    pub periodo: i64,
+    pub barcode: String,
+    pub checagem: i64,
+}
+
+/// Uma checagem que pode ser mostrada pelo clique ou pelo mouse.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Alvo<'a> {
+    pub barcode: &'a str,
+    pub checagem: i64,
+    pub x: f64,
+    /// None = sem preco nessa checagem (sem estoque ou sem o produto).
+    pub y: Option<f64>,
+    pub texto: String,
+    pub cor: Color32,
+}
+
+/// O que um clique (ou o mouse) no grafico aponta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Apontado {
+    /// Bem em cima de um ponto.
+    Ponto(usize),
+    /// Entre checagens: a anterior no tempo, da linha mais proxima.
+    Anterior(usize),
+    /// Antes da primeira checagem ou depois da ultima.
+    Fora,
+}
+
+/// Distancia (pixels) para o clique contar como em cima do ponto.
+const RAIO: f32 = 14.0;
+
+/// Escolhe a checagem apontada. `alvos` vem por produto, cada um em ordem de tempo; `tela`
+/// leva (dia, preco) para pixels; `base` e a altura onde ficam os pontos sem preco.
+pub fn apontar(
+    alvos: &[Alvo<'_>],
+    pos: egui::Pos2,
+    tela: impl Fn(f64, f64) -> egui::Pos2,
+    base: f32,
+) -> Apontado {
+    let em = |a: &Alvo<'_>| match a.y {
+        Some(y) => tela(a.x, y),
+        None => egui::pos2(tela(a.x, 0.0).x, base),
+    };
+    let perto = alvos
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (i, em(a).distance(pos)))
+        .filter(|(_, d)| *d <= RAIO)
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((i, _)) = perto {
+        return Apontado::Ponto(i);
+    }
+    let ultimo = alvos.iter().map(|a| em(a).x).fold(f32::MIN, f32::max);
+    if pos.x > ultimo {
+        return Apontado::Fora;
+    }
+    // a anterior de cada produto; entre elas, a da linha mais proxima na vertical
+    let mut melhor: Option<(usize, f32)> = None;
+    let mut inicio = 0;
+    for grupo in alvos.chunk_by(|a, b| a.barcode == b.barcode) {
+        let n = grupo.partition_point(|a| em(a).x <= pos.x);
+        if n > 0 {
+            let d = (em(&grupo[n - 1]).y - pos.y).abs();
+            if melhor.is_none_or(|(_, m)| d < m) {
+                melhor = Some((inicio + n - 1, d));
+            }
         }
+        inicio += grupo.len();
+    }
+    melhor.map_or(Apontado::Fora, |(i, _)| Apontado::Anterior(i))
+}
+
+/// Checagens de um produto como alvos do mouse. `nome`: Comparar diz de qual produto e.
+fn alvos_de<'a>(
+    c: &'a Cartao,
+    serie: &[PontoSerie],
+    esc: Option<Escala>,
+    nome: bool,
+    cor: Color32,
+) -> Vec<Alvo<'a>> {
+    let un = sufixo(c, esc);
+    serie
+        .iter()
+        .filter_map(|s| {
+            let y = match s.menor {
+                Some(m) => Some(valor(c, m, esc)?),
+                None => None,
+            };
+            let preco = match y {
+                Some(v) => format!("R$ {}{un}", reais((v * 100.0).round() as i64)),
+                None => super::maiuscula(falta(s.sem_produto)),
+            };
+            let quando = data_hora(&s.quando);
+            Some(Alvo {
+                barcode: &c.barcode,
+                checagem: s.checagem,
+                x: dias(&s.quando)?,
+                y,
+                texto: if nome {
+                    format!("{} · {preco} · {quando}", c.nome)
+                } else {
+                    format!("{preco} · {quando}")
+                },
+                cor,
+            })
+        })
+        .collect()
+}
+
+/// "/L", "/100 g"... quando o preco mostrado e por medida; vazio = preco da embalagem.
+fn sufixo(c: &Cartao, esc: Option<Escala>) -> String {
+    match esc {
+        Some(e) => format!("/{}", e.sigla()),
+        // granel: o preco ja e por kg ou L
+        None if c.granel => unidade(c).map_or(String::new(), |u| format!("/{}", u.sigla())),
+        None => String::new(),
     }
 }
 
-/// Ponto que pode ser marcado com clique: (x, y, rotulo).
-type Alvo = (f64, f64, String);
-
-/// Ponto mais proximo do clique, se estiver a ate `raio` pixels.
-pub fn mais_perto(
-    alvos: &[Alvo],
-    clique: egui::Pos2,
-    tela: impl Fn(f64, f64) -> egui::Pos2,
-    raio: f32,
-) -> Option<usize> {
-    alvos
+/// Alvo marcado, se ele ainda esta no grafico. Sem ele (outro produto ou periodo), desmarca.
+fn conferir_marca(marca: &mut Option<Marca>, alvos: &[Alvo<'_>], periodo: i64) -> Option<usize> {
+    let m = marca.as_ref()?;
+    let i = alvos
         .iter()
-        .enumerate()
-        .map(|(i, a)| (i, tela(a.0, a.1).distance(clique)))
-        .filter(|(_, d)| *d <= raio)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)
+        .position(|a| a.checagem == m.checagem && a.barcode == m.barcode)
+        .filter(|_| m.periodo == periodo);
+    // a serie ainda esta sendo lida: espera
+    if i.is_none() && (m.periodo != periodo || !alvos.is_empty()) {
+        *marca = None;
+    }
+    i
 }
 
-/// Desenha o ponto marcado (guardado na memoria da tela) dentro do grafico. O texto
-/// fica numa linha acima do grafico (nada escrito por cima das linhas).
-fn desenhar_marcado(pl: &mut egui_plot::PlotUi<'_>, id: egui::Id, cor: Color32) {
-    let marcado: Option<Alvo> = pl.ctx().data(|d| d.get_temp(id));
-    if let Some((x, y, _)) = marcado {
+/// Linha acima do grafico: o ponto marcado, com o botao para voltar, ou a ultima checagem.
+fn linha_marcado(
+    ui: &mut egui::Ui,
+    marca: &mut Option<Marca>,
+    atual: Option<usize>,
+    alvos: &[Alvo<'_>],
+    p: &Paleta,
+) {
+    ui.horizontal_wrapped(|ui| {
+        // a mesma altura com e sem o botao: o grafico nao pula
+        ui.set_min_height(30.0);
+        let texto = |ui: &mut egui::Ui, t: &str| {
+            ui.label(RichText::new(t).font(negrito(14.0)).color(p.texto));
+        };
+        if let Some(a) = atual.and_then(|i| alvos.get(i)) {
+            texto(ui, &a.texto);
+            let esc = ui.ctx().memory(|m| m.focused().is_none())
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            if ui
+                .button("× Voltar à última checagem")
+                .on_hover_text("ou tecle Esc")
+                .clicked()
+                || esc
+            {
+                *marca = None;
+            }
+            return;
+        }
+        if let Some(a) = alvos.iter().max_by(|a, b| a.x.total_cmp(&b.x)) {
+            texto(ui, &format!("Última checagem: {}", a.texto));
+        }
+        ui.label(RichText::new("Clique no gráfico para ver outra data").color(p.fraco));
+    });
+}
+
+/// Bolinha do ponto marcado, na cor da linha dele; sem preco, fica na base do grafico.
+fn desenhar_marcado(pl: &mut egui_plot::PlotUi<'_>, a: Option<&Alvo<'_>>, borda: Color32) {
+    let Some(a) = a else {
+        return;
+    };
+    let y = a.y.unwrap_or_else(|| pl.plot_bounds().min()[1]);
+    for (raio, cor) in [(8.0, borda), (5.5, a.cor)] {
         pl.points(
-            Points::new(String::new(), vec![[x, y]])
-                .radius(6.0)
-                .color(cor),
+            Points::new(String::new(), vec![[a.x, y]])
+                .radius(raio)
+                .color(cor)
+                .allow_hover(false),
         );
     }
 }
 
-/// Linha acima do grafico com o ponto marcado (ou a dica de clicar).
-fn linha_marcado(ui: &mut egui::Ui, id: egui::Id, p_texto: Color32, p_fraco: Color32) {
-    let marcado: Option<Alvo> = ui.ctx().data(|d| d.get_temp(id));
-    match marcado {
-        Some((_, _, t)) => ui.label(RichText::new(t).font(negrito(14.0)).color(p_texto)),
-        None => ui.label(
-            RichText::new("Clique num ponto do gráfico para ver o preço, a data e a hora")
-                .color(p_fraco),
-        ),
+/// Depois do grafico: a dica do mouse e o clique, os dois com a mesma regra. Clicar de novo
+/// no ponto marcado, antes da primeira checagem ou depois da ultima desmarca.
+fn tratar_mouse(
+    r: egui_plot::PlotResponse<()>,
+    marca: &mut Option<Marca>,
+    alvos: &[Alvo<'_>],
+    periodo: i64,
+) {
+    let t = r.transform;
+    let base = r.response.rect.bottom();
+    let em = |pos| {
+        apontar(
+            alvos,
+            pos,
+            |x, y| t.position_from_point(&egui_plot::PlotPoint::new(x, y)),
+            base,
+        )
     };
-}
-
-/// Depois do grafico: clique perto de um ponto marca; longe desmarca.
-fn tratar_clique(r: &egui_plot::PlotResponse<()>, id: egui::Id, alvos: &[Alvo]) {
-    if !r.response.clicked() {
-        return;
-    }
-    let Some(pos) = r.response.interact_pointer_pos() else {
-        return;
-    };
-    let t = &r.transform;
-    let i = mais_perto(
-        alvos,
-        pos,
-        |x, y| t.position_from_point(&egui_plot::PlotPoint::new(x, y)),
-        14.0,
-    );
-    r.response.ctx.data_mut(|d| match i {
-        Some(i) => {
-            d.insert_temp(id, alvos[i].clone());
+    if r.response.clicked()
+        && let Some(pos) = r.response.interact_pointer_pos()
+    {
+        let nova = |a: &Alvo<'_>| Marca {
+            periodo,
+            barcode: a.barcode.to_string(),
+            checagem: a.checagem,
+        };
+        *marca = match em(pos) {
+            Apontado::Ponto(i) => Some(nova(&alvos[i])).filter(|n| marca.as_ref() != Some(n)),
+            Apontado::Anterior(i) => Some(nova(&alvos[i])),
+            Apontado::Fora => None,
+        };
+        // um produto so: a ultima checagem ja e o que aparece sem nada marcado
+        let ultima = alvos.last().filter(|u| u.barcode == alvos[0].barcode);
+        if marca.as_ref().map(|m| m.checagem) == ultima.map(|u| u.checagem) {
+            *marca = None;
         }
-        None => d.remove::<Alvo>(id),
-    });
+        r.response.ctx.request_repaint();
+    }
+    if let Some(pos) = r.response.hover_pos()
+        && let Apontado::Ponto(i) | Apontado::Anterior(i) = em(pos)
+    {
+        r.response.on_hover_text_at_pointer(&alvos[i].texto);
+    }
 }
 
 /// Grade quase invisivel.
@@ -232,29 +394,20 @@ fn cor_grade(ui: &egui::Ui) -> Color32 {
     ui.visuals().text_color().gamma_multiply(0.12)
 }
 
-fn agora_dias() -> f64 {
-    dias(&chrono::Local::now().format("%Y-%m-%dT%H:%M").to_string()).unwrap_or(0.0)
-}
-
 pub fn grafico_produto(
     ui: &mut egui::Ui,
     c: &Cartao,
     serie: &[PontoSerie],
-    por_un: bool,
+    esc: Option<Escala>,
+    (marca, periodo): (&mut Option<Marca>, i64),
     p: &Paleta,
 ) -> Option<i64> {
     let agora = agora_dias();
-    let un = unidade(c).map(Unidade::sigla).unwrap_or("un");
-    let rotulo = if por_un {
-        format!("R$/{un}")
-    } else {
-        "R$".into()
-    };
     let pontos: Vec<(f64, f64, &PontoSerie)> = serie
         .iter()
         .filter_map(|s| {
             let x = dias(&s.quando)?;
-            let v = valor(c, s.menor?, por_un)?;
+            let v = valor(c, s.menor?, esc)?;
             Some((x, v, s))
         })
         .collect();
@@ -268,23 +421,10 @@ pub fn grafico_produto(
         .max(agora);
     // preco sempre igual: so um marcador
     let maior = maior.filter(|m| menor.is_none_or(|n| (m.1 - n.1).abs() > 1e-9));
-    let alvo = c.alvo.and_then(|a| valor(c, a, por_un));
+    let alvo = c.alvo.and_then(|a| valor(c, a, esc));
     let cor_texto = p.texto;
-    let id = egui::Id::unique(("marcado", c.barcode.as_str(), por_un));
-    let alvos: Vec<Alvo> = pontos
-        .iter()
-        .map(|(x, v, s)| {
-            (
-                *x,
-                *v,
-                format!(
-                    "R$ {} · {}",
-                    reais((*v * 100.0).round() as i64),
-                    data_hora(&s.quando)
-                ),
-            )
-        })
-        .collect();
+    let alvos = alvos_de(c, serie, esc, false, p.preco);
+    let atual = conferir_marca(marca, &alvos, periodo);
     let grade = cor_grade(ui);
     // folga em cima e embaixo para os textos de menor e maior nao tocarem a borda
     let valores = || pontos.iter().map(|q| q.1).chain(alvo);
@@ -296,9 +436,10 @@ pub fn grafico_produto(
     let limites = (lo <= hi).then_some((lo - folga, hi + folga));
     let serie_xy: Vec<(f64, Option<f64>)> = serie
         .iter()
-        .filter_map(|s| dias(&s.quando).map(|x| (x, s.menor.and_then(|m| valor(c, m, por_un)))))
+        .filter_map(|s| dias(&s.quando).map(|x| (x, s.menor.and_then(|m| valor(c, m, esc)))))
         .collect();
-    linha_marcado(ui, id, p.texto, p.fraco);
+    linha_marcado(ui, marca, atual, &alvos, p);
+    let marcado = atual.filter(|_| marca.is_some()).and_then(|i| alvos.get(i));
     let r = Plot::new(("historico", c.barcode.clone()))
         .grid_color(grade)
         .show_background(false)
@@ -306,10 +447,8 @@ pub fn grafico_produto(
         .height(270.0)
         .x_axis_formatter(|m, _| eixo_data(m.value))
         .y_axis_formatter(move |m, _| format!("{:.2}", m.value).replace('.', ","))
-        .label_formatter(move |h| {
-            let v = posicao(h);
-            Some(format!("{} · {} {:.2}", eixo_data(v.x), rotulo, v.y).replace('.', ","))
-        })
+        // a dica do mouse e feita depois, com a mesma regra do clique
+        .label_formatter(|_| None)
         .allow_scroll(false)
         .show(ui, |pl| {
             if let Some((base, topo)) = limites {
@@ -328,7 +467,7 @@ pub fn grafico_produto(
                     );
                 }
             }
-            for l in linhas(&c.nome, c, serie, por_un, p.preco, agora) {
+            for l in linhas(&c.nome, c, serie, esc, p.preco, agora) {
                 pl.line(l);
             }
             if let Some(a) = alvo {
@@ -338,7 +477,7 @@ pub fn grafico_produto(
                         .style(LineStyle::dashed_dense()),
                 );
             }
-            let marcado_x = pl.ctx().data(|d| d.get_temp::<Alvo>(id)).map(|a| a.0);
+            let marcado_x = marcado.map(|a| a.x);
             for (ponto, cor, txt) in [(menor, p.verde, "menor"), (maior, p.vermelho, "maior")] {
                 if let Some((x, v, s)) = ponto {
                     if marcado_x == Some(*x) {
@@ -374,17 +513,10 @@ pub fn grafico_produto(
                     );
                 }
             }
-            desenhar_marcado(pl, id, cor_texto);
+            desenhar_marcado(pl, marcado, cor_texto);
         });
-    tratar_clique(&r, id, &alvos);
-    // checagem do ponto marcado (None = nenhum marcado)
-    let marcado: Option<Alvo> = r.response.ctx.data(|d| d.get_temp(id));
-    marcado.and_then(|(x, y, _)| {
-        pontos
-            .iter()
-            .find(|(px, pv, _)| *px == x && *pv == y)
-            .map(|(_, _, s)| s.checagem)
-    })
+    tratar_mouse(r, marca, &alvos, periodo);
+    marcado.map(|a| a.checagem)
 }
 
 /// Espaco entre colunas das tabelas abaixo do grafico.
@@ -434,15 +566,15 @@ fn conteudo_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta) {
             .color(p.texto),
     );
     if pl.linhas.is_empty() {
-        ui.label(RichText::new("Nenhuma loja tinha o produto nesta checagem").color(p.fraco));
+        ui.label(RichText::new("Nenhuma loja com o produto à venda nesta checagem").color(p.fraco));
         return;
     }
-    let un = unidade(c).filter(|u| *u != Unidade::Un);
+    let esc = escala(c).filter(|_| unidade(c) != Some(Unidade::Un));
     // o menor e na base de comparacao: no granel, o menor por kg, nao a menor porcao
     let menor = pl.linhas.iter().map(|l| l.por_cmp).min();
     let mut cab = vec!["Loja".to_string(), "De".into(), "Por".into()];
-    if let Some(u) = un {
-        cab.push(format!("R$/{}", u.sigla()));
+    if let Some(e) = esc {
+        cab.push(format!("R$/{}", e.sigla()));
     }
     cab.push("Estoque".into());
     let larguras = larguras_colunas(ui.available_width(), cab.len(), true);
@@ -484,11 +616,11 @@ fn conteudo_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta) {
                         _ => {}
                     }
                 });
-                if un.is_some() {
+                if let Some(e) = esc {
                     let v = if pl.por_unidade {
-                        Some(l.por_cmp)
+                        Some(e.da_base(l.por_cmp))
                     } else {
-                        por_unidade(c, l.por)
+                        por_escala(c, l.por, e)
                     };
                     ui.label(forte(v.map(reais).unwrap_or_default()));
                 }
@@ -502,55 +634,42 @@ fn conteudo_lojas(ui: &mut egui::Ui, c: &Cartao, pl: &PrecosLojas, p: &Paleta) {
         });
 }
 
-pub fn grafico_comparar(ui: &mut egui::Ui, itens: &[(&Cartao, &[PontoSerie])], p: &Paleta) {
+/// `esc` e a escala comum aos produtos da comparacao.
+pub fn grafico_comparar(
+    ui: &mut egui::Ui,
+    itens: &[(&Cartao, &[PontoSerie])],
+    esc: Option<Escala>,
+    (marca, periodo): (&mut Option<Marca>, i64),
+    p: &Paleta,
+) {
     let agora = agora_dias();
-    let id = egui::Id::unique("marcado_comparar");
-    let alvos: Vec<Alvo> = itens
+    let alvos: Vec<Alvo<'_>> = itens
         .iter()
-        .flat_map(|(c, s)| {
-            s.iter().filter_map(move |p| {
-                let x = dias(&p.quando)?;
-                let v = valor(c, p.menor?, true)?;
-                Some((
-                    x,
-                    v,
-                    format!(
-                        "{} · R$ {} · {}",
-                        c.nome,
-                        reais((v * 100.0).round() as i64),
-                        data_hora(&p.quando)
-                    ),
-                ))
-            })
-        })
+        .enumerate()
+        .flat_map(|(i, (c, s))| alvos_de(c, s, esc, true, cor_da_linha(i, p)))
         .collect();
+    let atual = conferir_marca(marca, &alvos, periodo);
     let cor_texto = p.texto;
     let grade = cor_grade(ui);
-    linha_marcado(ui, id, p.texto, p.fraco);
+    linha_marcado(ui, marca, atual, &alvos, p);
+    let marcado = atual.filter(|_| marca.is_some()).and_then(|i| alvos.get(i));
     let r = Plot::new("comparar")
         .grid_color(grade)
         .show_background(false)
         .height(320.0)
         .x_axis_formatter(|m, _| eixo_data(m.value))
         .y_axis_formatter(|m, _| format!("{:.2}", m.value).replace('.', ","))
-        .label_formatter(|h| {
-            let nome = match h {
-                HoverPosition::NearDataPoint { plot_name, .. } => *plot_name,
-                HoverPosition::Elsewhere { .. } => "",
-            };
-            let v = posicao(h);
-            Some(format!("{nome}\n{} · R$ {:.2}", eixo_data(v.x), v.y).replace('.', ","))
-        })
+        .label_formatter(|_| None)
         .allow_scroll(false)
         .show(ui, |pl| {
             for (i, (c, s)) in itens.iter().enumerate() {
-                for l in linhas(&c.nome, c, s, true, cor_da_linha(i, p), agora) {
+                for l in linhas(&c.nome, c, s, esc, cor_da_linha(i, p), agora) {
                     pl.line(l);
                 }
             }
-            desenhar_marcado(pl, id, cor_texto);
+            desenhar_marcado(pl, marcado, cor_texto);
         });
-    tratar_clique(&r, id, &alvos);
+    tratar_mouse(r, marca, &alvos, periodo);
 }
 
 /// Quadro branco em volta das tabelas do historico.
@@ -564,22 +683,39 @@ fn quadro_tabela(ui: &mut egui::Ui, p: &Paleta, id: &str, f: impl FnOnce(&mut eg
         });
 }
 
-pub fn tabela(ui: &mut egui::Ui, c: &Cartao, serie: &[PontoSerie], p: &Paleta) {
+/// Resumo por dia, na mesma escala do grafico (None = preco da embalagem).
+pub fn tabela(
+    ui: &mut egui::Ui,
+    c: &Cartao,
+    serie: &[PontoSerie],
+    esc: Option<Escala>,
+    p: &Paleta,
+) {
     quadro_tabela(ui, p, "tabela_dias", |ui| {
         ui.label(
-            RichText::new("Dia a dia")
-                .font(negrito(14.0))
-                .color(p.texto),
+            RichText::new(match sufixo(c, esc) {
+                s if s.is_empty() => "Dia a dia".to_string(),
+                s => format!("Dia a dia, em R${s}"),
+            })
+            .font(negrito(14.0))
+            .color(p.texto),
         );
-        conteudo_dias(ui, c, serie, p)
+        conteudo_dias(ui, c, serie, esc, p)
     });
 }
 
-fn conteudo_dias(ui: &mut egui::Ui, c: &Cartao, serie: &[PontoSerie], p: &Paleta) {
+fn conteudo_dias(
+    ui: &mut egui::Ui,
+    c: &Cartao,
+    serie: &[PontoSerie],
+    esc: Option<Escala>,
+    p: &Paleta,
+) {
     let dias_: Vec<Dia> = por_dia(serie);
-    let r = |v: Option<i64>| {
-        v.map(|v| format!("R$ {}", reais(v)))
-            .unwrap_or("sem estoque".into())
+    let r = |d: &Dia, v: Option<i64>| match v {
+        Some(v) => na_escala(c, v, esc).map_or("—".into(), |v| format!("R$ {}", reais(v))),
+        None if d.sem_produto => "sem o produto".into(),
+        None => "sem estoque".into(),
     };
     let larguras = larguras_colunas(ui.available_width(), 5, false);
     egui::Grid::new(("grade", c.barcode.clone()))
@@ -599,9 +735,9 @@ fn conteudo_dias(ui: &mut egui::Ui, c: &Cartao, serie: &[PontoSerie], p: &Paleta
                     d.dia.get(5..7).unwrap_or(""),
                     d.dia.get(..4).unwrap_or("")
                 ));
-                ui.label(r(d.menor));
-                ui.label(r(d.maior));
-                ui.label(r(d.ultimo));
+                ui.label(r(d, d.menor));
+                ui.label(r(d, d.maior));
+                ui.label(r(d, d.ultimo));
                 ui.label(d.checagens.to_string());
                 ui.end_row();
             }
@@ -627,19 +763,90 @@ mod testes {
         );
     }
 
+    fn alvo(barcode: &str, checagem: i64, x: f64, y: Option<f64>) -> Alvo<'_> {
+        Alvo {
+            barcode,
+            checagem,
+            x,
+            y,
+            texto: String::new(),
+            cor: AZUL,
+        }
+    }
+
+    /// 1 dia = 100 px; R$ 1 = 10 px, para cima.
+    fn em_pixels(x: f64, y: f64) -> egui::Pos2 {
+        egui::pos2(x as f32 * 100.0, 200.0 - y as f32 * 10.0)
+    }
+
     #[test]
-    fn clique_marca_so_o_ponto_mais_perto() {
-        let alvos: Vec<Alvo> = vec![(0.0, 0.0, "a".into()), (10.0, 0.0, "b".into())];
-        let tela = |x: f64, y: f64| egui::pos2(x as f32 * 10.0, y as f32);
+    fn clique_longe_mostra_a_checagem_anterior() {
+        let v = [
+            alvo("a", 1, 0.0, Some(5.0)),
+            alvo("a", 2, 3.0, Some(6.0)),
+            alvo("a", 3, 6.0, Some(6.0)),
+        ];
+        let em = |x: f32, y: f32| apontar(&v, egui::pos2(x, y), em_pixels, 200.0);
+        assert_eq!(em(305.0, 143.0), Apontado::Ponto(1));
+        // em cima do ponto seguinte vale ele, mesmo um pouco antes
+        assert_eq!(em(295.0, 140.0), Apontado::Ponto(1));
+        // longe: a anterior no tempo, nunca a seguinte, em qualquer altura
+        assert_eq!(em(280.0, 140.0), Apontado::Anterior(0));
+        assert_eq!(em(590.0, 20.0), Apontado::Anterior(1));
+        assert_eq!(em(-40.0, 150.0), Apontado::Fora);
+        assert_eq!(em(640.0, 140.0), Apontado::Fora);
         assert_eq!(
-            mais_perto(&alvos, egui::pos2(95.0, 3.0), tela, 14.0),
-            Some(1)
+            apontar(&[], egui::pos2(0.0, 0.0), em_pixels, 200.0),
+            Apontado::Fora
         );
-        assert_eq!(
-            mais_perto(&alvos, egui::pos2(4.0, 0.0), tela, 14.0),
-            Some(0)
-        );
-        assert_eq!(mais_perto(&alvos, egui::pos2(50.0, 0.0), tela, 14.0), None);
+    }
+
+    #[test]
+    fn comparar_usa_a_linha_mais_proxima() {
+        let v = [
+            alvo("a", 1, 0.0, Some(5.0)),
+            alvo("a", 2, 4.0, Some(5.0)),
+            alvo("b", 1, 1.0, Some(15.0)),
+            alvo("b", 2, 4.0, Some(15.0)),
+        ];
+        let em = |x: f32, y: f32| apontar(&v, egui::pos2(x, y), em_pixels, 200.0);
+        assert_eq!(em(200.0, 140.0), Apontado::Anterior(0));
+        assert_eq!(em(200.0, 60.0), Apontado::Anterior(2));
+        // antes da primeira checagem de b, so existe a linha de a
+        assert_eq!(em(50.0, 50.0), Apontado::Anterior(0));
+    }
+
+    #[test]
+    fn checagem_sem_preco_tambem_e_apontada() {
+        let v = [
+            alvo("a", 1, 0.0, Some(5.0)),
+            alvo("a", 2, 2.0, None),
+            alvo("a", 3, 5.0, Some(5.0)),
+        ];
+        let em = |x: f32, y: f32| apontar(&v, egui::pos2(x, y), em_pixels, 200.0);
+        assert_eq!(em(350.0, 150.0), Apontado::Anterior(1));
+        assert_eq!(em(203.0, 195.0), Apontado::Ponto(1));
+    }
+
+    #[test]
+    fn marca_cai_com_outro_produto_ou_periodo() {
+        let v = [alvo("a", 1, 0.0, Some(5.0))];
+        let nova = |barcode: &str| {
+            Some(Marca {
+                periodo: 30,
+                barcode: barcode.into(),
+                checagem: 1,
+            })
+        };
+        let mut m = nova("a");
+        assert_eq!(conferir_marca(&mut m, &v, 30), Some(0));
+        assert_eq!(conferir_marca(&mut m, &[], 30), None);
+        assert!(m.is_some(), "lendo a serie: espera");
+        assert_eq!(conferir_marca(&mut m, &v, 7), None);
+        assert!(m.is_none());
+        let mut m = nova("b");
+        assert_eq!(conferir_marca(&mut m, &v, 30), None);
+        assert!(m.is_none());
     }
 
     #[test]

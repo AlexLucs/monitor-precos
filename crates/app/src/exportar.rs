@@ -7,16 +7,20 @@ use std::path::{Path, PathBuf};
 
 use nucleo::valores::{data_hora, reais};
 
-/// Uma linha do grafico. `pontos`: (quando "AAAA-MM-DDTHH:MM...", centavos; None = sem estoque).
+use crate::tela::modelo::falta;
+
+/// Uma linha do grafico. `pontos`: (quando "AAAA-MM-DDTHH:MM...", centavos; None = sem
+/// preco, sem o produto em nenhuma loja).
 #[derive(Debug, Clone)]
 pub struct Serie {
     pub nome: String,
     pub barcode: String,
-    pub pontos: Vec<(String, Option<i64>)>,
+    pub pontos: Vec<(String, Option<i64>, bool)>,
 }
 
+/// As mesmas cores das linhas da tela no tema claro.
 const CORES: [&str; 8] = [
-    "#1447e6", "#eb6834", "#1baf7a", "#c8102e", "#8e44ad", "#009688", "#b45309", "#64748b",
+    "#1447e6", "#c2410c", "#009688", "#d92d6b", "#8e44ad", "#5d8c00", "#b47a09", "#64748b",
 ];
 const W: f64 = 860.0;
 const H: f64 = 320.0;
@@ -46,9 +50,14 @@ pub fn csv(series: &[Serie], unidade: &str) -> String {
         if nome.starts_with(['=', '+', '-', '@']) {
             nome.insert(0, '\'');
         }
-        for (q, v) in &s.pontos {
-            let preco = v.map(reais).unwrap_or_else(|| "sem estoque".into());
-            t.push_str(&format!("{nome};{};{};{preco}\n", s.barcode, data_hora(q)));
+        for (q, v, sem_produto) in &s.pontos {
+            let preco = v.map_or_else(|| falta(*sem_produto).into(), reais);
+            // ="...": o Excel mostra o codigo inteiro, e nao 7,89E+12
+            t.push_str(&format!(
+                "{nome};=\"{}\";{};{preco}\n",
+                s.barcode,
+                data_hora(q)
+            ));
         }
     }
     t
@@ -79,7 +88,7 @@ pub fn svg(series: &[Serie], alvo: Option<i64>, agora: i64) -> String {
         .map(|s| {
             s.pontos
                 .iter()
-                .filter_map(|(q, v)| Some((minutos(q)?, *v, q.as_str())))
+                .filter_map(|(q, v, _)| Some((minutos(q)?, *v, q.as_str())))
                 .collect()
         })
         .collect();
@@ -224,7 +233,7 @@ pub fn html(
         let f = |x: Option<&i64>| x.map(|c| format!("R$ {}", reais(*c))).unwrap_or("—".into());
         let ultimo = s.pontos.last().map(|p| match p.1 {
             Some(c) => format!("R$ {}", reais(c)),
-            None => "sem estoque".into(),
+            None => falta(p.2).into(),
         });
         linhas += &format!(
             "<tr><td><span class=\"cor\" style=\"background:{}\"></span>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
@@ -352,10 +361,10 @@ mod testes {
             nome: "Leite <Integral>".into(),
             barcode: "789".into(),
             pontos: vec![
-                ("2026-12-01T08:00".into(), Some(599)),
-                ("2026-12-01T14:00".into(), Some(549)),
-                ("2026-12-03T14:00".into(), None),
-                ("2026-12-03T20:00".into(), Some(579)),
+                ("2026-12-01T08:00".into(), Some(599), false),
+                ("2026-12-01T14:00".into(), Some(549), false),
+                ("2026-12-03T14:00".into(), None, false),
+                ("2026-12-03T20:00".into(), Some(579), false),
             ],
         }
     }
@@ -365,9 +374,19 @@ mod testes {
         let t = csv(&[serie()], "un");
         let l: Vec<&str> = t.lines().collect();
         assert_eq!(l[0], "produto;codigo;data_hora;menor_preco (un)");
-        assert_eq!(l[1], "Leite <Integral>;789;01/12/2026 08:00;5,99");
-        assert_eq!(l[3], "Leite <Integral>;789;03/12/2026 14:00;sem estoque");
+        assert_eq!(l[1], "Leite <Integral>;=\"789\";01/12/2026 08:00;5,99");
+        assert_eq!(
+            l[3],
+            "Leite <Integral>;=\"789\";03/12/2026 14:00;sem estoque"
+        );
         assert_eq!(l.len(), 5);
+    }
+
+    #[test]
+    fn cores_iguais_as_da_tela() {
+        for (hex, c) in CORES.iter().zip(crate::tela::historico::CORES) {
+            assert_eq!(*hex, format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()));
+        }
     }
 
     #[test]
@@ -406,7 +425,7 @@ mod testes {
         let s = Serie {
             nome: "x".into(),
             barcode: "1".into(),
-            pontos: vec![("2026-12-01T08:00".into(), None)],
+            pontos: vec![("2026-12-01T08:00".into(), None, false)],
         };
         assert!(svg(&[s], None, 0).contains("Sem preços"));
     }

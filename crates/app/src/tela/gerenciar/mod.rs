@@ -10,7 +10,7 @@ use eframe::egui::{self, Color32, RichText};
 use mateus::candidatos::{Busca, Candidato, buscar_candidatos};
 use mateus::constantes::API_BASE;
 use mateus::http::Cliente;
-use nucleo::valores::{normalizar, reais};
+use nucleo::valores::{contar, normalizar, reais};
 
 use super::formulario::{
     AVISO_PADRAO, INTERVALO_PADRAO, REPETIR_MIN, REPETIR_VEZES, Tempo, UnidadeTempo, ler_medida,
@@ -85,6 +85,8 @@ struct Edicao {
     foto: Option<String>,
     por_loja: Vec<(String, Option<i64>)>,
     granel: bool,
+    /// "/kg" quando o alvo e por medida; vazio = preco da embalagem.
+    unidade_alvo: String,
     erro: Option<String>,
 }
 

@@ -136,7 +136,7 @@ impl App {
                         (false, false) => 64.0,
                     };
                     let numeros = match (a.anterior, a.novo) {
-                        (Some(_), Some(_)) if cabe => 200.0,
+                        (Some(_), Some(_)) if cabe => 220.0,
                         _ => 0.0,
                     };
                     let w = (ui.available_width() - botao - numeros).max(120.0);
@@ -168,7 +168,11 @@ impl App {
                                 } else {
                                     "subiu"
                                 };
-                                format!("{hora} · o preço {mudou}")
+                                let mut t = format!("{hora} · o preço {mudou}");
+                                if let Some((_, resto)) = a.texto.split_once(" · ") {
+                                    t.push_str(&format!(" · {resto}"));
+                                }
+                                t
                             } else {
                                 format!("{hora} · {}", a.texto)
                             };
@@ -182,7 +186,7 @@ impl App {
                     if numeros > 0.0
                         && let (Some(x), Some(y)) = (a.anterior, a.novo)
                     {
-                        mudanca(ui, p, x, y, numeros - 12.0);
+                        mudanca(ui, p, (x, y), unidade_do_aviso(&a.texto), numeros - 12.0);
                     }
                     if !a.lido
                         && ui
@@ -200,12 +204,18 @@ impl App {
     }
 }
 
+/// "/kg" ou "/L" no fim da primeira parte do texto do aviso; vazio = preco da embalagem.
+fn unidade_do_aviso(texto: &str) -> &str {
+    let mudanca = texto.split(" · ").next().unwrap_or("");
+    mudanca.rfind('/').map_or("", |i| &mudanca[i..])
+}
+
 /// Preco antigo riscado, o novo em destaque e a variacao.
-fn mudanca(ui: &mut egui::Ui, p: &Paleta, antes: i64, agora: i64, w: f32) {
+fn mudanca(ui: &mut egui::Ui, p: &Paleta, (antes, agora): (i64, i64), un: &str, w: f32) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(w, 46.0), egui::Sense::hover());
     let pt = ui.painter();
     let velho = pt.layout_no_wrap(reais(antes), egui::FontId::proportional(13.5), p.fraco);
-    let novo = pt.layout_no_wrap(format!("R$ {}", reais(agora)), negrito(17.0), p.texto);
+    let novo = pt.layout_no_wrap(format!("R$ {}{un}", reais(agora)), negrito(17.0), p.texto);
     let y = r.center().y;
     let q = egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(r.left(), y), velho.size());
     pt.galley(q.min, velho, p.fraco);

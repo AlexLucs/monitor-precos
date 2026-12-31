@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use dados::{AvisoDb, Banco};
+use nucleo::valores::contar;
 
 use crate::checar::{Opcoes, checar};
 use crate::tela::formulario::{AVISO_PADRAO, INTERVALO_PADRAO, REPETIR_MIN, REPETIR_VEZES};
@@ -268,8 +269,8 @@ impl ResumoChecagem {
     /// Detalhes ao passar o mouse.
     pub fn dica(&self) -> String {
         format!(
-            "Checagem {} às {} ({:.1} s)\n{} produtos checados\n▼ {} quedas de preço · ▲ {} altas\n\
-             ★ {} outros avisos (campanha, estoque)\n⚠ {} de {} pedidos sem resposta",
+            "Checagem {} às {} ({:.1} s)\n{}\n▼ {} de preço · ▲ {}\n\
+             ★ {} (campanha, estoque)\n⚠ {} de {} pedidos sem resposta",
             if self.automatica {
                 "automática"
             } else {
@@ -277,10 +278,10 @@ impl ResumoChecagem {
             },
             self.hora,
             self.segundos,
-            self.produtos,
-            self.quedas,
-            self.altas,
-            self.outros,
+            contar(self.produtos, "produto checado", "produtos checados"),
+            contar(self.quedas, "queda", "quedas"),
+            contar(self.altas, "alta", "altas"),
+            contar(self.outros, "outro aviso", "outros avisos"),
             self.sem_resposta,
             self.pedidos
         )
@@ -291,14 +292,14 @@ impl ResumoChecagem {
     pub fn texto_log(&self) -> String {
         let avisos = self.quedas + self.altas + self.outros;
         format!(
-            "{} {}: {} produtos, {} {} em {:.1} s{}",
+            "{} {}: {}, {} {} em {:.1} s{}",
             if self.automatica {
                 "checagem automática"
             } else {
                 "checagem"
             },
             self.hora,
-            self.produtos,
+            contar(self.produtos, "produto", "produtos"),
             avisos,
             if avisos == 1 { "aviso" } else { "avisos" },
             self.segundos,

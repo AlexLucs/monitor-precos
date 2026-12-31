@@ -6,17 +6,16 @@ impl App {
     pub(super) fn produtos(&mut self, ui: &mut egui::Ui, p: &tema::Paleta) {
         let sub = match &self.info {
             Some(i) => format!(
-                "{} monitorados em {} {}{}",
-                self.cartoes.len(),
-                i.lojas,
-                if i.lojas == 1 { "loja" } else { "lojas" },
+                "{} em {}{}",
+                contar(self.cartoes.len(), "monitorado", "monitorados"),
+                contar(i.lojas, "loja", "lojas"),
                 if i.tem_local {
                     ""
                 } else {
                     ", sem localização"
                 }
             ),
-            None => format!("{} monitorados", self.cartoes.len()),
+            None => contar(self.cartoes.len(), "monitorado", "monitorados"),
         };
         pecas::titulo(ui, p, "Produtos", &sub, |ui| {
             pecas::busca(ui, p, &mut self.busca, "Buscar produto", 200.0);
@@ -132,7 +131,7 @@ impl App {
                         .galley(egui::pos2(x, r.top() + 6.0), g, p.texto);
                     let preco = match (c.menor, &c.quando) {
                         (Some(m), _) => format!("R$ {}", nucleo::valores::reais(m)),
-                        (None, Some(_)) => "sem estoque".into(),
+                        (None, Some(_)) => modelo::sem_preco_curto(c).into(),
                         (None, None) => "nunca checado".into(),
                     };
                     ui.painter().text(
@@ -214,15 +213,24 @@ impl App {
         serie: &[PontoSerie],
     ) {
         use nucleo::valores::reais;
+        let esc = self.escala_escolhida(c);
         let total = ui.available_width();
         let (r, _) = ui.allocate_exact_size(egui::vec2(total, 84.0), egui::Sense::hover());
         let f = egui::Rect::from_min_size(r.min, egui::Vec2::splat(84.0));
         pecas::foto(ui, f, self.fotos.get(&c.barcode), &c.nome, 255, p);
         let precos = || serie.iter().filter_map(|s| s.menor);
-        let numeros = match (precos().min(), precos().max()) {
-            (Some(lo), Some(hi)) if total >= 640.0 => vec![
+        let media =
+            nucleo::historico::media_no_tempo(&modelo::instantes(serie), modelo::agora_dias());
+        let na_escala = |v: Option<i64>| v.and_then(|v| historico::na_escala(c, v, esc));
+        // na mesma escala do grafico: preco ou R$ por medida
+        let numeros = match (
+            na_escala(precos().min()),
+            na_escala(media),
+            na_escala(precos().max()),
+        ) {
+            (Some(lo), Some(md), Some(hi)) if total >= 640.0 => vec![
                 ("Menor no período", lo, p.verde),
-                ("Média", (lo + hi + 1) / 2, p.texto),
+                ("Média", md, p.texto),
                 ("Maior", hi, p.texto),
             ],
             _ => vec![],
@@ -245,15 +253,10 @@ impl App {
             .galley(egui::pos2(x, r.top() + 4.0), nome, p.texto);
         let y = r.top() + 38.0;
         let Some(m) = c.menor else {
-            let t = if c.quando.is_some() {
-                "Sem estoque nas lojas"
-            } else {
-                "Aguardando a checagem"
-            };
             ui.painter().text(
                 egui::pos2(x, y + 8.0),
                 egui::Align2::LEFT_TOP,
-                t,
+                modelo::texto_sem_preco(c),
                 negrito(16.0),
                 p.fraco,
             );
@@ -330,7 +333,7 @@ impl App {
                         historico::tabela_lojas(ui, &c, l, p);
                     }
                     ui.add_space(6.0);
-                    historico::tabela(ui, &c, &serie, p);
+                    historico::tabela(ui, &c, &serie, self.escala_escolhida(&c), p);
                     ui.add_space(8.0);
                 });
         });
@@ -359,9 +362,7 @@ impl App {
                     if !estreito {
                         self.escolha_periodo(ui, p);
                     }
-                    let un = unidade(c)
-                        .map(nucleo::valores::Unidade::sigla)
-                        .unwrap_or("un");
+                    let un = modelo::escala(c).map_or("un", Escala::sigla);
                     let itens = [(false, "Preço".to_string()), (true, format!("R$ por {un}"))];
                     pecas::opcoes(ui, p, &mut self.por_unidade, &itens);
                     if ui
@@ -372,8 +373,10 @@ impl App {
                         self.exportar_produto(ctx, c, serie);
                     }
                 });
-                let marcada = historico::grafico_produto(ui, c, serie, self.por_unidade, p);
-                let mut t = format!("{} checagens no período", serie.len());
+                let esc = self.escala_escolhida(c);
+                let marca = (&mut self.marca, self.periodo);
+                let marcada = historico::grafico_produto(ui, c, serie, esc, marca, p);
+                let mut t = contar(serie.len(), "checagem no período", "checagens no período");
                 if let Some(n) = self.fora_da_base.get(&c.barcode).filter(|n| **n > 0) {
                     t.push_str(&format!(" · {n} em outra unidade não aparecem"));
                 }
@@ -383,24 +386,29 @@ impl App {
             .inner
     }
 
+    /// None = preco da embalagem. Produto sem medida nao tem preco por unidade.
+    fn escala_escolhida(&self, c: &Cartao) -> Option<Escala> {
+        self.por_unidade
+            .then(|| modelo::escala(c).unwrap_or(Escala::base(Unidade::Un)))
+    }
+
+    /// Escala comum aos produtos da comparacao.
+    fn escala_comparar(&self) -> Option<Escala> {
+        Escala::comum(
+            self.comparar
+                .iter()
+                .filter_map(|b| self.cartoes.iter().find(|c| &c.barcode == b))
+                .filter_map(modelo::escala),
+        )
+    }
+
     fn exportar_produto(&mut self, ctx: &egui::Context, c: &Cartao, serie: &[PontoSerie]) {
-        let un = if self.por_unidade {
-            format!(
-                "R$/{}",
-                unidade(c)
-                    .map(nucleo::valores::Unidade::sigla)
-                    .unwrap_or("un")
-            )
-        } else {
-            "R$".into()
-        };
-        let s = vec![serie_exportar(c, serie, self.por_unidade)];
-        let alvo = c.alvo.and_then(|a| {
-            if self.por_unidade {
-                modelo::por_unidade(c, a)
-            } else {
-                Some(a)
-            }
+        let esc = self.escala_escolhida(c);
+        let un = esc.map_or("R$".into(), |e| format!("R$/{}", e.sigla()));
+        let s = vec![serie_exportar(c, serie, esc)];
+        let alvo = c.alvo.and_then(|a| match esc {
+            Some(e) => modelo::por_escala(c, a, e),
+            None => Some(a),
         });
         self.exportar(ctx, &c.nome, &un, &s, alvo);
     }
@@ -411,17 +419,39 @@ impl App {
             .first()
             .and_then(|b| self.cartoes.iter().find(|c| &c.barcode == b))
             .and_then(unidade);
-        let sub = match un_ref {
-            Some(u) => format!("R$ por {}, até 8 produtos", u.sigla()),
+        let esc = self.escala_comparar();
+        let sub = match esc {
+            Some(e) => format!("R$ por {}, até 8 produtos", e.sigla()),
             None => "até 8 produtos da mesma unidade".into(),
         };
         let tem = !self.comparar.is_empty();
-        let exportar = pecas::titulo(ui, p, "Comparar", &sub, |ui| {
-            self.escolha_periodo(ui, p);
-            ui.add_enabled(tem, egui::Button::new("Exportar"))
+        // janela estreita: o periodo vai para uma linha so dele
+        let estreita = ui.available_width() < 520.0;
+        let (exportar, limpar) = pecas::titulo(ui, p, "Comparar", &sub, |ui| {
+            if !estreita {
+                self.escolha_periodo(ui, p);
+            }
+            let exportar = ui
+                .add_enabled(tem, egui::Button::new("Exportar"))
                 .on_hover_text("grava o gráfico em .html e os pontos em .csv")
-                .clicked()
+                .clicked();
+            let limpar = ui
+                .add_enabled(tem, egui::Button::new("Limpar"))
+                .on_hover_text("tira todos os produtos da comparação")
+                .clicked();
+            (exportar, limpar)
         });
+        if estreita {
+            self.escolha_periodo(ui, p);
+            ui.add_space(8.0);
+        }
+        if limpar {
+            self.comparar.clear();
+            self.marca = None;
+            // o titulo e a lista abaixo ja mudam no proximo quadro
+            ctx.request_repaint();
+            return;
+        }
         if exportar {
             let s: Vec<crate::exportar::Serie> = self
                 .comparar
@@ -429,10 +459,11 @@ impl App {
                 .filter_map(|b| {
                     let c = self.cartoes.iter().find(|c| &c.barcode == b)?;
                     let pts = self.series.get(b).map(Vec::as_slice).unwrap_or(&[]);
-                    Some(serie_exportar(c, pts, true))
+                    Some(serie_exportar(c, pts, esc))
                 })
                 .collect();
-            self.exportar(ctx, "Comparação", "R$ por unidade", &s, None);
+            let un = esc.map_or("R$ por unidade".into(), |e| format!("R$/{}", e.sigla()));
+            self.exportar(ctx, "Comparação", &un, &s, None);
         }
         self.aviso_exportado(ui, p);
         if tem {
@@ -446,7 +477,7 @@ impl App {
                 .show(ui, |ui| {
                     ui.set_max_width(largura);
                     if tem {
-                        self.escolhidos(ui, p);
+                        self.escolhidos(ui, esc, p);
                         ui.add_space(4.0);
                         pecas::quadro(p)
                             .inner_margin(egui::Margin::symmetric(14, 12))
@@ -461,7 +492,8 @@ impl App {
                                         Some((c, s.unwrap_or(&[])))
                                     })
                                     .collect();
-                                historico::grafico_comparar(ui, &itens, p);
+                                let marca = (&mut self.marca, self.periodo);
+                                historico::grafico_comparar(ui, &itens, esc, marca, p);
                             });
                         ui.add_space(8.0);
                     }
@@ -471,7 +503,7 @@ impl App {
     }
 
     /// Produtos na comparacao, com a cor da linha de cada um e o x para tirar.
-    fn escolhidos(&mut self, ui: &mut egui::Ui, p: &tema::Paleta) {
+    fn escolhidos(&mut self, ui: &mut egui::Ui, esc: Option<Escala>, p: &tema::Paleta) {
         let mut tirar = None;
         let itens: Vec<(usize, &Cartao)> = self
             .comparar
@@ -518,10 +550,11 @@ impl App {
                     );
                     ui.painter()
                         .galley(egui::pos2(x, r.top() + 11.0), g, p.texto);
-                    let agora = match c.menor.and_then(|m| modelo::por_unidade(c, m)) {
+                    let preco = c.menor.zip(esc);
+                    let agora = match preco.and_then(|(m, e)| modelo::por_escala(c, m, e)) {
                         Some(v) => format!("agora R$ {}", nucleo::valores::reais(v)),
                         None if c.menor.is_some() => "sem medida cadastrada".into(),
-                        None => "sem estoque".into(),
+                        None => modelo::sem_preco_curto(c).into(),
                     };
                     ui.painter().text(
                         egui::pos2(x, r.bottom() - 11.0),
@@ -549,20 +582,18 @@ impl App {
     }
 
     /// Produtos que ainda podem entrar na comparacao (mesma unidade do primeiro).
-    fn para_adicionar(
-        &mut self,
-        ui: &mut egui::Ui,
-        p: &tema::Paleta,
-        un_ref: Option<nucleo::valores::Unidade>,
-    ) {
+    fn para_adicionar(&mut self, ui: &mut egui::Ui, p: &tema::Paleta, un_ref: Option<Unidade>) {
         if self.comparar.len() >= 8 {
             ui.label(RichText::new("A comparação já tem 8 produtos.").color(p.fraco));
             return;
         }
         ui.horizontal_wrapped(|ui| {
             let t = match un_ref {
-                Some(u) => format!("Adicionar outro produto por {}", u.sigla()),
-                None => "Escolha os produtos para comparar".into(),
+                // a lista mistura embalagens pequenas e grandes da mesma grandeza
+                Some(Unidade::L) => "Adicionar outro produto em ml ou L",
+                Some(Unidade::Kg) => "Adicionar outro produto em g ou kg",
+                Some(Unidade::Un) => "Adicionar outro produto por un",
+                None => "Escolha os produtos para comparar",
             };
             ui.label(RichText::new(t).font(negrito(16.0)).color(p.texto));
             ui.add_space(8.0);
@@ -571,9 +602,23 @@ impl App {
         ui.add_space(4.0);
         let mut lista = filtrar(&self.cartoes, &self.busca);
         ordenar(&mut lista, Ordem::Nome);
+        // sem medida nao ha R$ por kg, L ou un para comparar
+        let sem_medida = lista.iter().filter(|c| unidade(c).is_none()).count();
         lista.retain(|c| {
-            !self.comparar.contains(&c.barcode) && (un_ref.is_none() || unidade(c) == un_ref)
+            !self.comparar.contains(&c.barcode)
+                && unidade(c).is_some()
+                && (un_ref.is_none() || unidade(c) == un_ref)
         });
+        if sem_medida > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "{} sem medida não aparece{}: informe a medida em Cadastro.",
+                    contar(sem_medida, "produto", "produtos"),
+                    if sem_medida == 1 { "" } else { "m" }
+                ))
+                .color(p.fraco),
+            );
+        }
         if lista.is_empty() {
             ui.label(RichText::new("Nenhum outro produto desta unidade.").color(p.fraco));
             return;

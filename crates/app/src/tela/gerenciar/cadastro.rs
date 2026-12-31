@@ -26,6 +26,11 @@ impl Edicao {
             foto: c.foto,
             por_loja: c.por_loja,
             granel: c.granel,
+            unidade_alvo: if c.granel {
+                "/kg".into()
+            } else {
+                String::new()
+            },
             barcode: c.barcode,
             erro: None,
         }
@@ -39,7 +44,11 @@ impl App {
         ctx: &egui::Context,
         p: &Paleta,
     ) {
-        let sub = format!("{} produtos na lista", self.ger.produtos.len());
+        let sub = contar(
+            self.ger.produtos.len(),
+            "produto na lista",
+            "produtos na lista",
+        );
         pecas::titulo(ui, p, "Cadastro", &sub, |_| {});
         let ativas: Vec<String> = self
             .ger
@@ -96,7 +105,11 @@ impl App {
             if self.ger.buscando {
                 ui.spinner();
                 ui.label(
-                    RichText::new(format!("buscando em {} lojas…", ativas.len())).color(p.fraco),
+                    RichText::new(format!(
+                        "buscando em {}…",
+                        contar(ativas.len(), "loja", "lojas")
+                    ))
+                    .color(p.fraco),
                 );
             }
             if ativas.is_empty() {
@@ -117,15 +130,18 @@ impl App {
                 .map(|p| p.produto.barcode.as_str())
                 .collect();
             let resumo = format!(
-                "{} resultados{}{}",
-                b.total,
+                "{}{}{}",
+                contar(b.total, "resultado", "resultados"),
                 if b.total > b.candidatos.len() {
                     format!(" (mostrando {})", b.candidatos.len())
                 } else {
                     String::new()
                 },
                 if b.sem_resposta > 0 {
-                    format!(" · {} lojas sem resposta", b.sem_resposta)
+                    format!(
+                        " · {} sem resposta",
+                        contar(b.sem_resposta, "loja", "lojas")
+                    )
                 } else {
                     String::new()
                 }
@@ -226,7 +242,7 @@ impl App {
                 let mut titulos = vec!["Ordem", "Ativo", "Produto"];
                 for (ver, nome, w) in [
                     (ver_medida, "Medida", 80.0),
-                    (ver_alvo, "Alvo", 76.0),
+                    (ver_alvo, "Alvo", 92.0),
                     (ver_intervalo, "Intervalo", 90.0),
                     (ver_checagens, "Checagens", 84.0),
                 ] {
@@ -299,7 +315,10 @@ impl App {
                                 let m = g.produto.medida.as_ref().map(texto_medida);
                                 fraco(m.unwrap_or("—".into()));
                             }
-                            let alvo = g.produto.alvo.map(|a| format!("R$ {}", reais(a)));
+                            let alvo = g.produto.alvo.map(|a| {
+                                let un = self.unidade_do_alvo(&g.produto.barcode);
+                                format!("R$ {}{un}", reais(a))
+                            });
                             if ver_alvo {
                                 fraco(alvo.unwrap_or("—".into()));
                             }
@@ -327,6 +346,17 @@ impl App {
                     });
             });
         acao
+    }
+
+    /// "/kg" quando o preco do produto e comparado por medida (granel, ou medidas diferentes
+    /// entre as lojas): o alvo vale na mesma unidade. Vazio = preco da embalagem.
+    fn unidade_do_alvo(&self, barcode: &str) -> String {
+        self.cartoes
+            .iter()
+            .find(|c| c.barcode == barcode && c.granel)
+            .and_then(crate::tela::modelo::unidade)
+            .map(|u| format!("/{}", u.sigla()))
+            .unwrap_or_default()
     }
 
     fn aplicar_acao(&mut self, ctx: &egui::Context, i: usize, a: Acao) {
@@ -367,6 +397,7 @@ impl App {
                         foto: None,
                         por_loja: vec![],
                         granel: false,
+                        unidade_alvo: self.unidade_do_alvo(&g.produto.barcode),
                         erro: None,
                     });
                 }
@@ -426,7 +457,7 @@ impl App {
                     ui.label("Medida");
                     campo::linha(ui, &mut e.medida, "ex.: 2 L, 500 g, 12 un", 160.0);
                     ui.end_row();
-                    ui.label("Alvo (R$)");
+                    ui.label(format!("Alvo (R${})", e.unidade_alvo));
                     campo::linha(ui, &mut e.alvo, "opcional, ex.: 7,99", 160.0);
                     ui.end_row();
                     ui.label("Intervalo");
