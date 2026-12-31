@@ -44,6 +44,8 @@ pub struct ResultadoProduto {
     pub decisao: Decisao,
     /// Ultimo menor preco avisado antes desta checagem.
     pub anterior: Option<i64>,
+    /// Estava avisado como sem preco em todas as lojas.
+    pub sumido_antes: bool,
     /// Estado depois desta checagem.
     pub estado: EstadoProduto,
 }
@@ -282,6 +284,7 @@ pub(crate) fn calcular(
             let resumo = resumir(&lojas, p.medida, por_loja, &grupos);
             let mut est = estado.publicado.get(&bc).cloned().unwrap_or_default();
             let anterior = est.menor.flatten();
+            let sumido_antes = est.menor == Some(None);
             let decisao = processar(&mut est, &resumo, p.alvo, &ctx);
             ResultadoProduto {
                 nome: p.nome.clone(),
@@ -289,6 +292,7 @@ pub(crate) fn calcular(
                 resumo,
                 decisao,
                 anterior,
+                sumido_antes,
                 estado: est,
             }
         })
@@ -693,6 +697,72 @@ mod testes {
         let r = checar(&op).unwrap();
         assert_eq!(r.produtos[0].decisao.motivo, Motivo::Igual);
         assert_eq!(r.produtos[0].anterior, Some(850));
+    }
+
+    #[test]
+    fn avisos_dizem_loja_alvo_volta_e_falta_do_produto() {
+        let p = Pasta::nova("textos");
+        let mut op = cenario(&p, false);
+        op.config = None;
+        let banco = banco_semeado(&p);
+        op.banco = Some(banco.clone());
+        let responder = |op: &mut Opcoes, hits: Value| {
+            let r = json!({"respostas": [{"json": {"results": [{"hits": hits}]}}]});
+            op.arquivo = Some(p.gravar("respostas.json", &r));
+            op.so = Some(vec!["111".into()]);
+            checar(op).unwrap();
+            let b = Banco::abrir(&banco).unwrap();
+            let v = b.avisos(false, 50).unwrap();
+            v.first().map(|a| a.texto.clone()).unwrap_or_default()
+        };
+        {
+            let mut b = Banco::abrir(&banco).unwrap();
+            let mut pr = b.produtos().unwrap().remove(0);
+            pr.alvo = Some(800);
+            b.editar_produto(&pr, None).unwrap();
+        }
+        let dois = |a: f64, b: f64| json!([hit("m0", "111", a, 5), hit("m1", "111", b, 5)]);
+        assert_eq!(
+            responder(&mut op, dois(8.5, 9.0)),
+            "Primeiro preço: R$ 8,50 · Loja m0"
+        );
+        assert_eq!(
+            responder(&mut op, dois(7.5, 7.5)),
+            "R$ 8,50 → R$ 7,50 · Loja m0 +1 · abaixo do alvo"
+        );
+        // medidas diferentes: o preco vai por litro
+        let mut litro = hit("m1", "111", 6.0, 5);
+        litro["measure"] = json!(1);
+        let t = responder(&mut op, json!([hit("m0", "111", 9.0, 5), litro.clone()]));
+        assert!(
+            t.starts_with("R$ 8,50 → "),
+            "so a base mudou: sem aviso ({t})"
+        );
+        let t = responder(&mut op, json!([hit("m0", "111", 8.0, 5), litro]));
+        assert!(t.starts_with("R$ 4,50 → R$ 4,00/L · Loja m0"), "{t}");
+        // ninguem tem o produto por 3 checagens, e depois volta
+        responder(&mut op, json!([]));
+        responder(&mut op, json!([]));
+        assert_eq!(
+            responder(&mut op, json!([])),
+            "nenhuma loja tem o produto há 3 checagens"
+        );
+        assert_eq!(
+            responder(&mut op, dois(9.0, 9.5)),
+            "Voltou ao estoque por R$ 9,00 · Loja m0"
+        );
+        // loja desmarcada: a nota diz que o menor preco pode ter mudado por isso
+        {
+            let mut b = Banco::abrir(&banco).unwrap();
+            let mut l = b.lojas().unwrap();
+            l[0].ativa = false;
+            b.salvar_lojas(&l).unwrap();
+        }
+        let t = responder(&mut op, dois(9.0, 9.5));
+        assert!(
+            t.starts_with("R$ 9,00 → R$ 9,50 · Loja m1 · Lojas monitoradas alteradas"),
+            "{t}"
+        );
     }
 
     #[test]

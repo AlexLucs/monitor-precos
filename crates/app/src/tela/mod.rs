@@ -25,7 +25,7 @@ use eframe::egui::{self, Color32, RichText};
 use crate::agenda::{Agenda, Evento, Pedido};
 use crate::sistema::{self, ItemBandeja};
 use modelo::{Filtro, Ordem, filtrar, ordenar, unidade};
-use nucleo::valores::{Escala, Unidade};
+use nucleo::valores::{Escala, Unidade, contar};
 use pecas::Icone;
 use tema::{AMARELO, AZUL, ETIQUETA_TEXTO, Tema, negrito};
 
@@ -127,6 +127,8 @@ pub struct App {
     /// Leitura do grafico que falhou: quando tentar de novo.
     tentar_em: Option<std::time::Instant>,
     comparar: Vec<String>,
+    /// Ponto marcado no grafico do Historico ou de Comparar.
+    marca: Option<historico::Marca>,
     ger: gerenciar::Gerenciar,
     agenda: crate::agenda::Agenda,
     janela: sistema::Janela,
@@ -334,6 +336,7 @@ impl App {
             chave_lojas: None,
             tentar_em: None,
             comparar: Vec::new(),
+            marca: None,
             ger: gerenciar::Gerenciar::default(),
             agenda,
             janela,
@@ -1023,8 +1026,15 @@ pub(super) const FOLGA_BARRA: f32 = 18.0;
 fn ler_vitrine(banco: &Path) -> Result<(Vec<Cartao>, Info), String> {
     let b = Banco::abrir(banco)?;
     let mut cartoes = b.vitrine(&modelo::desde_dias(DIAS_VITRINE))?;
+    let geral = b
+        .meta(crate::agenda::META_INTERVALO)?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(formulario::INTERVALO_PADRAO);
+    let agora = modelo::agora_dias();
     for c in &mut cartoes {
         modelo::so_mesma_base(&mut c.serie);
+        c.media = modelo::media(c, agora);
+        c.intervalo_min.get_or_insert(geral);
     }
     let info = Info {
         lojas: b.lojas()?.iter().filter(|l| l.ativa).count(),
@@ -1093,7 +1103,7 @@ fn serie_exportar(c: &Cartao, serie: &[PontoSerie], esc: Option<Escala>) -> crat
                     Some(e) => modelo::por_escala(c, m, e),
                     None => Some(m),
                 });
-                (p.quando.clone(), v)
+                (p.quando.clone(), v, p.sem_produto)
             })
             .collect(),
     }
@@ -1260,7 +1270,11 @@ pub fn texto_dica(proxima: Option<i64>, nao_lidos: i64) -> String {
         t.push_str(&format!("\npróxima checagem {}", p.format("%d/%m %H:%M")));
     }
     if nao_lidos > 0 {
-        t.push_str(&format!("\n{nao_lidos} avisos não lidos"));
+        let n = usize::try_from(nao_lidos).unwrap_or(0);
+        t.push_str(&format!(
+            "\n{}",
+            contar(n, "aviso não lido", "avisos não lidos")
+        ));
     }
     t
 }

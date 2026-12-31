@@ -6,17 +6,16 @@ impl App {
     pub(super) fn produtos(&mut self, ui: &mut egui::Ui, p: &tema::Paleta) {
         let sub = match &self.info {
             Some(i) => format!(
-                "{} monitorados em {} {}{}",
-                self.cartoes.len(),
-                i.lojas,
-                if i.lojas == 1 { "loja" } else { "lojas" },
+                "{} em {}{}",
+                contar(self.cartoes.len(), "monitorado", "monitorados"),
+                contar(i.lojas, "loja", "lojas"),
                 if i.tem_local {
                     ""
                 } else {
                     ", sem localização"
                 }
             ),
-            None => format!("{} monitorados", self.cartoes.len()),
+            None => contar(self.cartoes.len(), "monitorado", "monitorados"),
         };
         pecas::titulo(ui, p, "Produtos", &sub, |ui| {
             pecas::busca(ui, p, &mut self.busca, "Buscar produto", 200.0);
@@ -214,15 +213,24 @@ impl App {
         serie: &[PontoSerie],
     ) {
         use nucleo::valores::reais;
+        let esc = self.escala_escolhida(c);
         let total = ui.available_width();
         let (r, _) = ui.allocate_exact_size(egui::vec2(total, 84.0), egui::Sense::hover());
         let f = egui::Rect::from_min_size(r.min, egui::Vec2::splat(84.0));
         pecas::foto(ui, f, self.fotos.get(&c.barcode), &c.nome, 255, p);
         let precos = || serie.iter().filter_map(|s| s.menor);
-        let numeros = match (precos().min(), precos().max()) {
-            (Some(lo), Some(hi)) if total >= 640.0 => vec![
+        let media =
+            nucleo::historico::media_no_tempo(&modelo::instantes(serie), modelo::agora_dias());
+        let na_escala = |v: Option<i64>| v.and_then(|v| historico::na_escala(c, v, esc));
+        // na mesma escala do grafico: preco ou R$ por medida
+        let numeros = match (
+            na_escala(precos().min()),
+            na_escala(media),
+            na_escala(precos().max()),
+        ) {
+            (Some(lo), Some(md), Some(hi)) if total >= 640.0 => vec![
                 ("Menor no período", lo, p.verde),
-                ("Média", (lo + hi + 1) / 2, p.texto),
+                ("Média", md, p.texto),
                 ("Maior", hi, p.texto),
             ],
             _ => vec![],
@@ -245,15 +253,10 @@ impl App {
             .galley(egui::pos2(x, r.top() + 4.0), nome, p.texto);
         let y = r.top() + 38.0;
         let Some(m) = c.menor else {
-            let t = if c.quando.is_some() {
-                "Sem estoque nas lojas"
-            } else {
-                "Aguardando a checagem"
-            };
             ui.painter().text(
                 egui::pos2(x, y + 8.0),
                 egui::Align2::LEFT_TOP,
-                t,
+                modelo::texto_sem_preco(c),
                 negrito(16.0),
                 p.fraco,
             );
@@ -330,7 +333,7 @@ impl App {
                         historico::tabela_lojas(ui, &c, l, p);
                     }
                     ui.add_space(6.0);
-                    historico::tabela(ui, &c, &serie, p);
+                    historico::tabela(ui, &c, &serie, self.escala_escolhida(&c), p);
                     ui.add_space(8.0);
                 });
         });
@@ -370,8 +373,10 @@ impl App {
                         self.exportar_produto(ctx, c, serie);
                     }
                 });
-                let marcada = historico::grafico_produto(ui, c, serie, self.escala_escolhida(c), p);
-                let mut t = format!("{} checagens no período", serie.len());
+                let esc = self.escala_escolhida(c);
+                let marca = (&mut self.marca, self.periodo);
+                let marcada = historico::grafico_produto(ui, c, serie, esc, marca, p);
+                let mut t = contar(serie.len(), "checagem no período", "checagens no período");
                 if let Some(n) = self.fora_da_base.get(&c.barcode).filter(|n| **n > 0) {
                     t.push_str(&format!(" · {n} em outra unidade não aparecem"));
                 }
@@ -420,12 +425,25 @@ impl App {
             None => "até 8 produtos da mesma unidade".into(),
         };
         let tem = !self.comparar.is_empty();
-        let exportar = pecas::titulo(ui, p, "Comparar", &sub, |ui| {
+        let (exportar, limpar) = pecas::titulo(ui, p, "Comparar", &sub, |ui| {
             self.escolha_periodo(ui, p);
-            ui.add_enabled(tem, egui::Button::new("Exportar"))
+            let exportar = ui
+                .add_enabled(tem, egui::Button::new("Exportar"))
                 .on_hover_text("grava o gráfico em .html e os pontos em .csv")
-                .clicked()
+                .clicked();
+            let limpar = ui
+                .add_enabled(tem, egui::Button::new("Limpar"))
+                .on_hover_text("tira todos os produtos da comparação")
+                .clicked();
+            (exportar, limpar)
         });
+        if limpar {
+            self.comparar.clear();
+            self.marca = None;
+            // o titulo e a lista abaixo ja mudam no proximo quadro
+            ctx.request_repaint();
+            return;
+        }
         if exportar {
             let s: Vec<crate::exportar::Serie> = self
                 .comparar
@@ -466,7 +484,8 @@ impl App {
                                         Some((c, s.unwrap_or(&[])))
                                     })
                                     .collect();
-                                historico::grafico_comparar(ui, &itens, esc, p);
+                                let marca = (&mut self.marca, self.periodo);
+                                historico::grafico_comparar(ui, &itens, esc, marca, p);
                             });
                         ui.add_space(8.0);
                     }
@@ -575,9 +594,23 @@ impl App {
         ui.add_space(4.0);
         let mut lista = filtrar(&self.cartoes, &self.busca);
         ordenar(&mut lista, Ordem::Nome);
+        // sem medida nao ha R$ por kg, L ou un para comparar
+        let sem_medida = lista.iter().filter(|c| unidade(c).is_none()).count();
         lista.retain(|c| {
-            !self.comparar.contains(&c.barcode) && (un_ref.is_none() || unidade(c) == un_ref)
+            !self.comparar.contains(&c.barcode)
+                && unidade(c).is_some()
+                && (un_ref.is_none() || unidade(c) == un_ref)
         });
+        if sem_medida > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "{} sem medida não aparece{}: informe a medida em Cadastro.",
+                    contar(sem_medida, "produto", "produtos"),
+                    if sem_medida == 1 { "" } else { "m" }
+                ))
+                .color(p.fraco),
+            );
+        }
         if lista.is_empty() {
             ui.label(RichText::new("Nenhum outro produto desta unidade.").color(p.fraco));
             return;

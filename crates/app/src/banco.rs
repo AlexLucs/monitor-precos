@@ -186,29 +186,82 @@ fn marcar_lojas_ext(b: &Banco, l: &Local, lojas: &[LojaCfg], agora: i64) -> Resu
     Ok(true)
 }
 
-fn texto_aviso(a: &TipoAviso) -> AvisoGravar {
+/// "Loja A" ou "Loja A +2": lojas com o menor preco.
+fn lojas_do_menor(r: &nucleo::resumo::Resumo) -> Option<String> {
+    let nomes: Vec<&str> = r
+        .mais_baratas
+        .iter()
+        .filter_map(|&i| r.linhas.get(i))
+        // lojas equivalentes vem numa linha so, "A = B"
+        .flat_map(|l| l.nome.split(" = "))
+        .collect();
+    match nomes.as_slice() {
+        [] => None,
+        [uma] => Some(uma.to_string()),
+        [primeira, resto @ ..] => Some(format!("{primeira} +{}", resto.len())),
+    }
+}
+
+/// Texto do aviso: a mudanca primeiro e, depois de " · ", loja, alvo e nota. A tela Avisos
+/// separa as partes por esse sinal.
+fn texto_aviso(a: &TipoAviso, p: &ResultadoProduto) -> AvisoGravar {
+    let un = p
+        .resumo
+        .por_unidade
+        .map(|u| format!("/{}", u.sigla()))
+        .unwrap_or_default();
+    let nota = p.decisao.nota.clone();
     match a {
-        TipoAviso::Preco { anterior, novo } => AvisoGravar {
-            tipo: "preco".into(),
-            anterior: *anterior,
-            novo: Some(*novo),
-            texto: match anterior {
-                Some(a) => format!("R$ {} → R$ {}", reais(*a), reais(*novo)),
-                None => format!("R$ {}", reais(*novo)),
-            },
-        },
-        TipoAviso::CampanhaNova { titulos } => AvisoGravar {
-            tipo: "campanha".into(),
-            anterior: None,
-            novo: None,
-            texto: titulos.join(" / "),
-        },
-        TipoAviso::Sumido { checagens } => AvisoGravar {
-            tipo: "sumido".into(),
-            anterior: None,
-            novo: None,
-            texto: format!("sem estoque em todas as lojas há {checagens} checagens"),
-        },
+        TipoAviso::Preco { anterior, novo } => {
+            let novo_t = format!("R$ {}{un}", reais(*novo));
+            let mudanca = match anterior {
+                Some(a) => format!("R$ {} → {novo_t}", reais(*a)),
+                None if p.sumido_antes => format!("Voltou ao estoque por {novo_t}"),
+                None => format!("Primeiro preço: {novo_t}"),
+            };
+            let alvo = p.decisao.abaixo_do_alvo.then(|| "abaixo do alvo".into());
+            let partes: Vec<String> = [Some(mudanca), lojas_do_menor(&p.resumo), alvo, nota]
+                .into_iter()
+                .flatten()
+                .collect();
+            AvisoGravar {
+                tipo: "preco".into(),
+                anterior: *anterior,
+                novo: Some(*novo),
+                texto: partes.join(" · "),
+            }
+        }
+        TipoAviso::CampanhaNova { titulos } => {
+            // com mudanca de preco junto, a nota ja vai no aviso dela
+            let so_campanha = !p
+                .decisao
+                .avisos
+                .iter()
+                .any(|a| matches!(a, TipoAviso::Preco { .. }));
+            let mut texto = format!("Campanha: {}", titulos.join(" / "));
+            if let Some(n) = nota.filter(|_| so_campanha) {
+                texto.push_str(&format!(" · {n}"));
+            }
+            AvisoGravar {
+                tipo: "campanha".into(),
+                anterior: None,
+                novo: None,
+                texto,
+            }
+        }
+        TipoAviso::Sumido { checagens } => {
+            let nenhuma_tem = p.resumo.linhas.iter().all(|l| l.hit.is_none() && !l.falha);
+            AvisoGravar {
+                tipo: "sumido".into(),
+                anterior: None,
+                novo: None,
+                texto: if nenhuma_tem {
+                    format!("nenhuma loja tem o produto há {checagens} checagens")
+                } else {
+                    format!("sem estoque em todas as lojas há {checagens} checagens")
+                },
+            }
+        }
     }
 }
 
@@ -253,7 +306,7 @@ fn resultado(p: &ResultadoProduto) -> ResultadoGravar {
             })
         })
         .collect();
-    let avisos: Vec<AvisoGravar> = p.decisao.avisos.iter().map(texto_aviso).collect();
+    let avisos: Vec<AvisoGravar> = p.decisao.avisos.iter().map(|a| texto_aviso(a, p)).collect();
     let mut marcas = 0;
     if !avisos.is_empty() {
         marcas |= MARCA_ITEM;

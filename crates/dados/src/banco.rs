@@ -182,6 +182,8 @@ pub struct PontoSerie {
     pub menor: Option<i64>,
     pub de: Option<i64>,
     pub marcas: i64,
+    /// Sem preco porque nenhuma loja tem o produto (diferente de sem estoque).
+    pub sem_produto: bool,
     /// Base de `menor`; None = checagem de antes da 0.5.3 ou importada.
     pub base: Option<Base>,
 }
@@ -227,9 +229,30 @@ pub struct Cartao {
     pub granel: bool,
     /// Nomes das lojas com o menor preco.
     pub lojas: Vec<String>,
-    pub campanhas: Vec<String>,
+    pub campanhas: Vec<CampanhaCartao>,
     pub serie: Vec<PontoSerie>,
+    /// Sem preco porque nenhuma loja tem o produto (diferente de sem estoque).
+    pub sem_produto: bool,
+    /// Lojas ativas que nao responderam nessa checagem.
+    pub sem_resposta: usize,
+    /// Intervalo proprio entre checagens, em minutos.
+    pub intervalo_min: Option<i64>,
+    /// Preco medio da serie (preenchido por quem le a vitrine).
+    pub media: Option<i64>,
 }
+
+/// Campanha de um produto na vitrine: em que lojas ativas vale e ate quando.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CampanhaCartao {
+    pub titulo: String,
+    pub lojas: Vec<String>,
+    pub fim: Option<String>,
+}
+
+/// Checagens em que nenhuma loja respondeu, ou em que faltou a resposta de uma loja que
+/// podia mudar o resultado (aumento ou sumico suspeito, produto novo em espera): o preco
+/// delas nao e confiavel e nao aparece. O script em Python nem as gravava.
+const CONFIAVEL: &str = "r.motivo NOT IN ('sem_dados', 'parcial', 'estreia')";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AvisoDb {
@@ -791,15 +814,17 @@ impl Banco {
     pub fn resumo(&self) -> Res<Vec<ResumoProduto>> {
         let mut s = self
             .con
-            .prepare(
+            .prepare(&format!(
                 "SELECT p.barcode, p.nome,
-                        count(DISTINCT substr(c.inicio, 1, 10)), count(r.checagem),
-                        min(r.menor), max(r.menor), min(c.inicio), max(c.inicio)
-                 FROM produtos p
-                 LEFT JOIN resultados r ON r.barcode = p.barcode
-                 LEFT JOIN checagens c ON c.id = r.checagem
-                 GROUP BY p.barcode ORDER BY p.ordem, p.barcode",
-            )
+                            count(DISTINCT substr(c.inicio, 1, 10)), count(r.checagem),
+                            min(CASE WHEN {CONFIAVEL} THEN r.menor END),
+                            max(CASE WHEN {CONFIAVEL} THEN r.menor END),
+                            min(c.inicio), max(c.inicio)
+                     FROM produtos p
+                     LEFT JOIN resultados r ON r.barcode = p.barcode
+                     LEFT JOIN checagens c ON c.id = r.checagem
+                     GROUP BY p.barcode ORDER BY p.ordem, p.barcode"
+            ))
             .map_err(erro)?;
         s.query_map([], |r| {
             Ok(ResumoProduto {
@@ -849,13 +874,19 @@ impl Banco {
     fn serie_de(&self, barcode: &str, desde: &str, primeira: i64) -> Res<Vec<PontoSerie>> {
         let mut s = self
             .con
-            .prepare(
-                "SELECT c.id, c.inicio, r.menor, r.de, r.marcas, r.base FROM resultados r
+            .prepare(&format!(
+                "SELECT c.id, c.inicio, r.menor, r.de, r.marcas, r.base,
+                        r.menor IS NULL
+                          AND EXISTS (SELECT 1 FROM precos p
+                                      WHERE p.checagem = r.checagem AND p.barcode = r.barcode)
+                          AND NOT EXISTS (SELECT 1 FROM precos p
+                                          WHERE p.checagem = r.checagem AND p.barcode = r.barcode
+                                            AND p.situacao != 'sem_produto')
+                 FROM resultados r
                  JOIN checagens c ON c.id = r.checagem
-                 WHERE r.barcode = ?1 AND r.checagem >= ?3 AND c.inicio >= ?2
-                   AND r.motivo != 'sem_dados'
-                 ORDER BY c.inicio, c.id",
-            )
+                 WHERE r.barcode = ?1 AND r.checagem >= ?3 AND c.inicio >= ?2 AND {CONFIAVEL}
+                 ORDER BY c.inicio, c.id"
+            ))
             .map_err(erro)?;
         s.query_map(params![barcode, desde, primeira], |r| {
             Ok(PontoSerie {
@@ -865,6 +896,7 @@ impl Banco {
                 de: r.get(3)?,
                 marcas: r.get(4)?,
                 base: base_de(r.get(5)?),
+                sem_produto: r.get(6)?,
             })
         })
         .map_err(erro)?
@@ -872,18 +904,58 @@ impl Banco {
         .map_err(erro)
     }
 
-    /// Precos por loja de um produto numa checagem (None = a ultima com resultado).
+    /// Ultima checagem confiavel do produto; sem nenhuma, a ultima com alguma resposta (um
+    /// produto novo aparece logo, com a nota das lojas que faltam).
+    fn ultima_confiavel(&self, barcode: &str) -> Res<Option<i64>> {
+        let direto: Option<(i64, bool)> = self
+            .con
+            .query_row(
+                &format!(
+                    "SELECT r.checagem, {CONFIAVEL} FROM produtos p
+                     JOIN resultados r ON r.checagem = p.ultima_checagem AND r.barcode = p.barcode
+                     WHERE p.barcode = ?1"
+                ),
+                [barcode],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(erro)?;
+        let ultima = match direto {
+            Some((id, true)) => return Ok(Some(id)),
+            Some((id, false)) => id,
+            None => return Ok(None),
+        };
+        // caso raro: volta no historico ate a ultima completa
+        self.con
+            .query_row(
+                &format!(
+                    "SELECT r.checagem FROM resultados r JOIN checagens c ON c.id = r.checagem
+                     WHERE r.barcode = ?1 AND {CONFIAVEL}
+                     ORDER BY c.inicio DESC, c.id DESC LIMIT 1"
+                ),
+                [barcode],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(|c| Some(c.unwrap_or(ultima)))
+            .map_err(erro)
+    }
+
+    /// Precos por loja de um produto numa checagem (None = a ultima confiavel).
     /// So entram lojas com o produto a venda (situacao ok e preco); do menor para o
     /// maior na base de comparacao (granel: por kg, nao pela porcao). `anterior` e o preco da mesma loja na checagem anterior do produto.
     pub fn precos_lojas(&self, barcode: &str, checagem: Option<i64>) -> Res<Option<PrecosLojas>> {
+        let Some(checagem) =
+            checagem.map_or_else(|| self.ultima_confiavel(barcode), |c| Ok(Some(c)))?
+        else {
+            return Ok(None);
+        };
         let alvo: Option<(i64, String, Option<String>)> = self
             .con
             .query_row(
                 "SELECT c.id, c.inicio, r.base FROM resultados r
                  JOIN checagens c ON c.id = r.checagem
-                 WHERE r.barcode = ?1 AND r.motivo != 'sem_dados'
-                   AND (?2 IS NULL OR c.id = ?2)
-                 ORDER BY c.inicio DESC, c.id DESC LIMIT 1",
+                 WHERE r.barcode = ?1 AND r.motivo != 'sem_dados' AND c.id = ?2",
                 params![barcode, checagem],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -895,10 +967,12 @@ impl Banco {
         let anterior: Option<i64> = self
             .con
             .query_row(
-                "SELECT c.id FROM resultados r JOIN checagens c ON c.id = r.checagem
-                 WHERE r.barcode = ?1 AND r.motivo != 'sem_dados'
-                   AND (c.inicio < ?2 OR (c.inicio = ?2 AND c.id < ?3))
-                 ORDER BY c.inicio DESC, c.id DESC LIMIT 1",
+                &format!(
+                    "SELECT c.id FROM resultados r JOIN checagens c ON c.id = r.checagem
+                     WHERE r.barcode = ?1 AND {CONFIAVEL}
+                       AND (c.inicio < ?2 OR (c.inicio = ?2 AND c.id < ?3))
+                     ORDER BY c.inicio DESC, c.id DESC LIMIT 1"
+                ),
                 params![barcode, quando, id],
                 |r| r.get(0),
             )
@@ -955,12 +1029,13 @@ impl Banco {
             .collect();
         let nomes: HashMap<String, String> =
             todas.into_iter().map(|l| (l.market_id, l.nome)).collect();
-        let mut fotos = self
+        type Extra = (Option<String>, Option<i64>);
+        let mut extras = self
             .con
-            .prepare("SELECT barcode, foto FROM produtos")
+            .prepare("SELECT barcode, foto, intervalo_min FROM produtos")
             .map_err(erro)?;
-        let fotos: HashMap<String, Option<String>> = fotos
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        let mut extras: HashMap<String, Extra> = extras
+            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))
             .map_err(erro)?
             .collect::<Result<_, _>>()
             .map_err(erro)?;
@@ -971,17 +1046,17 @@ impl Banco {
             let ultimo: Option<Ultimo> = self
                 .con
                 .query_row(
-                    "SELECT c.id, c.inicio, r.menor, r.de, r.base FROM produtos p
-                     JOIN checagens c ON c.id = p.ultima_checagem
-                     JOIN resultados r ON r.checagem = c.id AND r.barcode = p.barcode
-                     WHERE p.barcode = ?1",
-                    [&p.barcode],
+                    "SELECT c.id, c.inicio, r.menor, r.de, r.base FROM checagens c
+                     JOIN resultados r ON r.checagem = c.id AND r.barcode = ?1
+                     WHERE c.id = ?2",
+                    params![p.barcode, self.ultima_confiavel(&p.barcode)?],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()
                 .map_err(erro)?;
             let (quando, menor, de, mut lojas, mut granel, mut campanhas) =
                 (None, None, None, Vec::new(), false, Vec::new());
+            let (mut sem_produto, mut sem_resposta) = (false, 0);
             let (quando, menor, de) = match ultimo {
                 Some((id, q, m, d, base)) => {
                     let base = base_de(base);
@@ -996,10 +1071,15 @@ impl Banco {
                         }
                         x => x,
                     };
-                    for pr in precos
+                    let precos: Vec<PrecoGravar> = precos
                         .into_iter()
                         .filter(|pr| ativas.contains(&pr.market_id))
-                    {
+                        .collect();
+                    let quantas = |s| precos.iter().filter(|p| p.situacao == Some(s)).count();
+                    sem_resposta = quantas(Situacao::SemResposta);
+                    sem_produto =
+                        !precos.is_empty() && quantas(Situacao::SemProduto) == precos.len();
+                    for pr in precos {
                         if m.is_some() && pr.situacao == Some(Situacao::Ok) && pr.por_cmp == m {
                             // antes da 0.5.3 a base nao era gravada
                             if base.is_none() && pr.por.is_some() && pr.por != pr.por_cmp {
@@ -1011,23 +1091,43 @@ impl Banco {
                     let mut s = self
                         .con
                         .prepare(
-                            "SELECT DISTINCT c.titulo FROM campanhas_checagem cc
+                            "SELECT c.titulo, cc.market_id, c.fim FROM campanhas_checagem cc
                              JOIN campanhas c ON c.id = cc.campanha AND c.market_id = cc.market_id
-                             WHERE cc.checagem = ?1 AND cc.barcode = ?2 ORDER BY c.titulo",
+                             WHERE cc.checagem = ?1 AND cc.barcode = ?2
+                             ORDER BY c.titulo, c.fim, cc.market_id",
                         )
                         .map_err(erro)?;
-                    campanhas = s
-                        .query_map(params![id, p.barcode], |r| r.get(0))
+                    type Camp = (String, String, Option<String>);
+                    let linhas: Vec<Camp> = s
+                        .query_map(params![id, p.barcode], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                        })
                         .map_err(erro)?
-                        .collect::<Result<Vec<String>, _>>()
+                        .collect::<Result<_, _>>()
                         .map_err(erro)?;
+                    for (titulo, m, fim) in linhas.into_iter().filter(|l| ativas.contains(&l.1)) {
+                        let loja = nomes.get(&m).cloned().unwrap_or(m);
+                        match campanhas.last_mut() {
+                            Some(CampanhaCartao {
+                                titulo: t,
+                                lojas,
+                                fim: f,
+                            }) if *t == titulo && *f == fim => lojas.push(loja),
+                            _ => campanhas.push(CampanhaCartao {
+                                titulo,
+                                lojas: vec![loja],
+                                fim,
+                            }),
+                        }
+                    }
                     (Some(q), m, d)
                 }
                 None => (quando, menor, de),
             };
             let serie = self.serie_de(&p.barcode, desde, primeira)?;
+            let (foto, intervalo_min) = extras.remove(&p.barcode).unwrap_or_default();
             saida.push(Cartao {
-                foto: fotos.get(&p.barcode).cloned().flatten(),
+                foto,
                 barcode: p.barcode,
                 nome: p.nome,
                 medida: p.medida,
@@ -1039,6 +1139,10 @@ impl Banco {
                 lojas,
                 campanhas,
                 serie,
+                sem_produto,
+                sem_resposta,
+                intervalo_min,
+                media: None,
             });
         }
         Ok(saida)
@@ -1318,20 +1422,23 @@ impl Banco {
             .collect();
         let ativa = |m: &str| ativas.contains(m);
         let estados = self.estados()?;
-        let mut s = self
-            .con
-            .prepare(
-                "SELECT p.barcode, p.ultima_checagem, r.menor FROM produtos p
-                 JOIN resultados r ON r.checagem = p.ultima_checagem AND r.barcode = p.barcode
-                 WHERE p.ativo = 1 AND p.removido = 0 AND r.menor IS NOT NULL",
-            )
-            .map_err(erro)?;
-        let itens: Vec<(String, i64, i64)> = s
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .map_err(erro)?
-            .collect::<Result<_, _>>()
-            .map_err(erro)?;
-        drop(s);
+        let mut itens: Vec<(String, i64, i64)> = Vec::new();
+        for p in self.produtos()?.into_iter().filter(|p| p.ativo) {
+            let Some(chk) = self.ultima_confiavel(&p.barcode)? else {
+                continue;
+            };
+            let menor: Option<i64> = self
+                .con
+                .query_row(
+                    "SELECT menor FROM resultados WHERE checagem = ?1 AND barcode = ?2",
+                    params![chk, p.barcode],
+                    |r| r.get(0),
+                )
+                .map_err(erro)?;
+            if let Some(m) = menor {
+                itens.push((p.barcode, chk, m));
+            }
+        }
         let mut mudar = Vec::new();
         for (bc, chk, menor) in itens {
             let precos = self.precos_da_checagem(chk, &bc)?;
@@ -2123,7 +2230,7 @@ mod testes {
                     market_id: "a".into(),
                     titulo: "Leve 2".into(),
                     inicio: None,
-                    fim: None,
+                    fim: Some("2026-12-31".into()),
                 }],
                 estado: Some(EstadoProduto {
                     menor: Some(Some(11000)),
@@ -2140,10 +2247,144 @@ mod testes {
         assert_eq!((c.menor, c.de), (Some(10989), Some(20000)));
         assert!(c.granel);
         assert_eq!(c.lojas, ["Loja A"]);
-        assert_eq!(c.campanhas, ["Leve 2"]);
+        assert_eq!(
+            c.campanhas,
+            [CampanhaCartao {
+                titulo: "Leve 2".into(),
+                lojas: vec!["Loja A".into()],
+                fim: Some("2026-12-31".into()),
+            }]
+        );
         assert_eq!(c.foto.as_deref(), Some("https://x/f.jpg"));
         assert_eq!(c.serie.len(), 1, "so desde 16/12");
         assert_eq!((v[1].quando.clone(), v[1].menor), (None, None));
+    }
+
+    /// Uma checagem de "1" com o motivo, o menor e a situacao das lojas a e b.
+    fn gravar_com(
+        b: &mut Banco,
+        dia: u32,
+        motivo: &str,
+        menor: Option<i64>,
+        lojas: [(Situacao, Option<i64>); 2],
+    ) -> i64 {
+        let precos = ["a", "b"].iter().zip(lojas).map(|(m, (s, v))| PrecoGravar {
+            market_id: m.to_string(),
+            situacao: Some(s),
+            por: v,
+            por_cmp: v,
+            ..PrecoGravar::default()
+        });
+        let mut c = checagem(vec![ResultadoGravar {
+            barcode: "1".into(),
+            menor,
+            motivo: motivo.into(),
+            precos: precos.collect(),
+            ..ResultadoGravar::default()
+        }]);
+        c.inicio = format!("2026-12-{dia:02}T08:00:00-03:00");
+        b.gravar_checagem(&c).expect("grava")
+    }
+
+    #[test]
+    fn checagem_com_loja_sem_resposta_nao_vira_preco() {
+        use Situacao::{Ok as Tem, SemResposta};
+        let mut b = Banco::em_memoria().expect("banco");
+        b.salvar_lojas(&[loja("a", "Loja A"), loja("b", "Loja B")])
+            .expect("lojas");
+        b.salvar_produtos(&[produto("1", "Leite")])
+            .expect("produtos");
+        // produto novo com loja sem resposta: aparece, com a falta contada, fora do grafico
+        gravar_com(
+            &mut b,
+            1,
+            "estreia",
+            Some(700),
+            [(SemResposta, None), (Tem, Some(700))],
+        );
+        let c = &b.vitrine("2026-12-01").expect("vitrine")[0];
+        assert_eq!((c.menor, c.sem_resposta, c.serie.len()), (Some(700), 1, 0));
+        let boa = gravar_com(
+            &mut b,
+            2,
+            "novo",
+            Some(500),
+            [(Tem, Some(500)), (Tem, Some(700))],
+        );
+        // a loja mais barata nao respondeu: nem aumento, nem sumico
+        gravar_com(
+            &mut b,
+            3,
+            "parcial",
+            Some(700),
+            [(SemResposta, None), (Tem, Some(700))],
+        );
+        let ultima = gravar_com(
+            &mut b,
+            4,
+            "parcial",
+            None,
+            [(SemResposta, None), (Situacao::SemEstoque, None)],
+        );
+        let c = &b.vitrine("2026-12-01").expect("vitrine")[0];
+        assert_eq!((c.menor, c.sem_resposta), (Some(500), 0));
+        assert_eq!(c.quando.as_deref(), Some("2026-12-02T08:00:00-03:00"));
+        assert_eq!(c.lojas, ["Loja A"]);
+        assert_eq!(
+            c.serie.iter().map(|p| p.menor).collect::<Vec<_>>(),
+            [Some(500)]
+        );
+        let l = b.precos_lojas("1", None).expect("lojas").expect("tem");
+        assert_eq!((l.checagem, l.linhas.len()), (boa, 2));
+        assert_eq!(b.resumo().expect("resumo")[0].maior, Some(500));
+        // a agenda continua contando a partir da ultima checagem feita
+        let p: i64 = b
+            .con
+            .query_row("SELECT ultima_checagem FROM produtos", [], |r| r.get(0))
+            .expect("ultima");
+        assert_eq!(p, ultima);
+        // a loja do menor preco sai: recalcula pela ultima confiavel
+        b.salvar_lojas(&[
+            LojaDb {
+                ativa: false,
+                ..loja("a", "Loja A")
+            },
+            loja("b", "Loja B"),
+        ])
+        .expect("lojas");
+        assert_eq!(b.recalcular_sem_lojas().expect("recalcula"), ["1"]);
+        assert_eq!(b.vitrine("2026-12-01").expect("v")[0].menor, Some(700));
+    }
+
+    #[test]
+    fn sem_produto_e_diferente_de_sem_estoque() {
+        use Situacao::{SemEstoque, SemProduto};
+        let mut b = Banco::em_memoria().expect("banco");
+        b.salvar_lojas(&[loja("a", "Loja A"), loja("b", "Loja B")])
+            .expect("lojas");
+        b.salvar_produtos(&[produto("1", "Leite")])
+            .expect("produtos");
+        gravar_com(
+            &mut b,
+            1,
+            "sumido",
+            None,
+            [(SemEstoque, None), (SemProduto, None)],
+        );
+        assert!(!b.vitrine("2026-12-01").expect("v")[0].sem_produto);
+        gravar_com(
+            &mut b,
+            2,
+            "sumido",
+            None,
+            [(SemProduto, None), (SemProduto, None)],
+        );
+        let c = &b.vitrine("2026-12-01").expect("v")[0];
+        assert!(c.sem_produto && c.menor.is_none());
+        assert_eq!(
+            c.serie.iter().map(|p| p.sem_produto).collect::<Vec<_>>(),
+            [false, true]
+        );
     }
 
     #[test]

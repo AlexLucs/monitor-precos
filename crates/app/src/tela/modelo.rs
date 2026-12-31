@@ -1,6 +1,7 @@
 //! Regras das telas sem egui: textos, desconto, variacao, ordem, filtro e serie.
 
-use dados::{Cartao, PontoSerie};
+use dados::{CampanhaCartao, Cartao, PontoSerie};
+use nucleo::historico::media_no_tempo;
 use nucleo::valores::{Escala, Unidade, normalizar, reais};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,8 +45,9 @@ impl Filtro {
             Filtro::Todos => "Todos",
             Filtro::AbaixoDaMedia => "Abaixo da média",
             Filtro::MenorPreco => "Menor em 30 dias",
-            Filtro::Promocao => "Em promoção",
-            Filtro::SemEstoque => "Sem estoque",
+            Filtro::Promocao => "Com campanha",
+            // sem estoque ou sem o produto: o cartao diz qual dos dois
+            Filtro::SemEstoque => "Sem preço",
         }
     }
     pub fn aceita(self, c: &Cartao) -> bool {
@@ -54,7 +56,7 @@ impl Filtro {
             Filtro::AbaixoDaMedia => desconto(c).is_some(),
             Filtro::MenorPreco => menor_do_periodo(c),
             Filtro::Promocao => !c.campanhas.is_empty(),
-            // produto que ainda nao foi checado nao e "sem estoque"
+            // produto que ainda nao foi checado nao entra
             Filtro::SemEstoque => c.menor.is_none() && c.quando.is_some(),
         }
     }
@@ -74,25 +76,81 @@ pub fn menor_do_periodo(c: &Cartao) -> bool {
     })
 }
 
-/// Media simples entre o maior e o menor preco da serie do cartao (30 dias na
-/// vitrine), contando o preco atual.
-pub fn media(c: &Cartao) -> Option<f64> {
-    let precos = c.serie.iter().filter_map(|p| p.menor).chain(c.menor);
-    let (mut lo, mut hi) = (i64::MAX, i64::MIN);
-    for p in precos {
-        lo = lo.min(p);
-        hi = hi.max(p);
+/// Instantes (em dias) e precos de uma serie, em ordem.
+pub fn instantes(serie: &[PontoSerie]) -> Vec<(f64, Option<i64>)> {
+    serie
+        .iter()
+        .filter_map(|p| dias(&p.quando).map(|x| (x, p.menor)))
+        .collect()
+}
+
+/// Preco medio da serie do cartao (30 dias na vitrine) pelo tempo em que cada preco valeu,
+/// ate `agora` (em dias). O preco do cartao vale desde a ultima checagem.
+pub fn media(c: &Cartao, agora: f64) -> Option<i64> {
+    let mut pts = instantes(&c.serie);
+    if let (Some((x, _)), Some(m)) = (pts.last().copied(), c.menor) {
+        // loja removida do monitoramento: o preco de agora difere do ultimo ponto
+        pts.push((x, Some(m)));
     }
-    (lo <= hi && lo > 0).then(|| (lo + hi) as f64 / 2.0)
+    media_no_tempo(&pts, agora).filter(|m| *m > 0)
 }
 
 /// Quanto o preco atual esta abaixo da media (fracao; negativa = acima).
 /// Sem preco: -inf (vai para o fim na ordem por desconto).
 pub fn fracao_desconto(c: &Cartao) -> f64 {
-    match (c.menor, media(c)) {
-        (Some(m), Some(md)) => (md - m as f64) / md,
+    match (c.menor, c.media) {
+        (Some(m), Some(md)) => (md - m) as f64 / md as f64,
         _ => f64::NEG_INFINITY,
     }
+}
+
+/// O menor preco esta abaixo do alvo (a mesma regra dos avisos).
+pub fn abaixo_do_alvo(c: &Cartao) -> bool {
+    c.menor.zip(c.alvo).is_some_and(|(m, a)| m < a)
+}
+
+/// Por que o cartao nao tem preco.
+pub fn texto_sem_preco(c: &Cartao) -> &'static str {
+    match (&c.quando, c.sem_produto) {
+        (None, _) => "Aguardando a checagem",
+        (_, true) => "Nenhuma loja tem o produto",
+        // produto novo: falta a resposta de alguma loja
+        _ if c.sem_resposta > 0 => "Aguardando todas as lojas",
+        _ => "Sem estoque nas lojas",
+    }
+}
+
+/// Texto de um ponto sem preco do historico.
+pub fn falta(sem_produto: bool) -> &'static str {
+    if sem_produto {
+        "nenhuma loja tinha o produto"
+    } else {
+        "sem estoque"
+    }
+}
+
+/// Horas sem uma checagem confiavel para o preco deixar de parecer atual: 24 h ou 2
+/// intervalos do produto, o que for maior.
+const HORAS_ANTIGO: i64 = 24;
+
+/// Dia ("28/12") do preco mostrado, quando ele ja e antigo. `agora` em dias.
+pub fn preco_antigo(c: &Cartao, agora: f64) -> Option<String> {
+    let q = c.quando.as_deref()?;
+    let limite = (c.intervalo_min.unwrap_or(0) * 2).max(HORAS_ANTIGO * 60) as f64 / 1440.0;
+    (agora - dias(q)? > limite).then(|| data_curta(q).chars().take(5).collect())
+}
+
+/// "Leve 3 · Loja A, Loja B · até 31/12/2026".
+pub fn texto_campanha(c: &CampanhaCartao) -> String {
+    let mut t = format!("{} · {}", c.titulo, c.lojas.join(", "));
+    let fim = c
+        .fim
+        .as_deref()
+        .and_then(|f| chrono::NaiveDate::parse_from_str(f.get(..10)?, "%Y-%m-%d").ok());
+    if let Some(f) = fim {
+        t.push_str(&format!(" · até {}", f.format("%d/%m/%Y")));
+    }
+    t
 }
 
 /// Selo "% abaixo da media" (inteiro, arredondado para baixo); None se nao estiver abaixo.
@@ -226,6 +284,11 @@ pub fn dias(quando: &str) -> Option<f64> {
     Some(t.and_utc().timestamp() as f64 / 86_400.0)
 }
 
+/// Agora, na mesma conta de `dias`.
+pub fn agora_dias() -> f64 {
+    dias(&chrono::Local::now().format("%Y-%m-%dT%H:%M").to_string()).unwrap_or(0.0)
+}
+
 /// "16/12 08:35" para os rotulos.
 pub fn data_curta(quando: &str) -> String {
     match (quando.get(5..7), quando.get(8..10), quando.get(11..16)) {
@@ -248,6 +311,8 @@ pub struct Dia {
     pub maior: Option<i64>,
     pub ultimo: Option<i64>,
     pub checagens: usize,
+    /// Dia sem preco: nenhuma loja tinha o produto na ultima checagem.
+    pub sem_produto: bool,
 }
 
 /// Uma linha por dia: menor, maior e ultimo preco, e quantas checagens.
@@ -262,11 +327,13 @@ pub fn por_dia(serie: &[PontoSerie]) -> Vec<Dia> {
                 maior: None,
                 ultimo: None,
                 checagens: 0,
+                sem_produto: false,
             });
         }
         if let Some(d) = saida.last_mut() {
             d.checagens += 1;
             d.ultimo = p.menor;
+            d.sem_produto = p.sem_produto;
             if let Some(m) = p.menor {
                 d.menor = Some(d.menor.map_or(m, |x| x.min(m)));
                 d.maior = Some(d.maior.map_or(m, |x| x.max(m)));
@@ -300,6 +367,7 @@ pub(crate) mod testes {
             menor,
             de: None,
             marcas: 0,
+            sem_produto: false,
             base: None,
         }
     }
@@ -321,10 +389,14 @@ pub(crate) mod testes {
             lojas: vec!["Hiper".into(), "Mix".into(), "Express".into()],
             campanhas: vec![],
             serie: vec![],
+            sem_produto: false,
+            sem_resposta: 0,
+            intervalo_min: None,
+            media: None,
         }
     }
 
-    /// Cartao com historico de precos (um ponto por dia).
+    /// Cartao com historico de precos (um ponto por dia, cada um valendo um dia).
     fn com_serie(nome: &str, atual: i64, precos: &[i64]) -> Cartao {
         let mut c = cartao(nome, Some(atual), None);
         c.serie = precos
@@ -332,6 +404,10 @@ pub(crate) mod testes {
             .enumerate()
             .map(|(i, p)| ponto(&format!("2026-12-{:02}T08:00", i + 1), Some(*p)))
             .collect();
+        c.media = media(
+            &c,
+            dias("2026-12-01T08:00").unwrap_or(0.0) + precos.len() as f64,
+        );
         c
     }
 
@@ -354,31 +430,71 @@ pub(crate) mod testes {
         assert!(!Filtro::SemEstoque.aceita(&sem) && Filtro::Todos.aceita(&sem));
         let mut promo = cartao("e", Some(100), None);
         assert!(!Filtro::Promocao.aceita(&promo));
-        promo.campanhas.push("Leve 3".into());
+        promo.campanhas.push(CampanhaCartao::default());
         assert!(Filtro::Promocao.aceita(&promo));
     }
 
     #[test]
-    fn desconto_pela_media_de_maximo_e_minimo() {
-        // max 1200, min 1000: media 1100; atual 1000 = 9,09% abaixo
+    fn desconto_pela_media_do_tempo() {
+        // 1200, 1100 e 1000, um dia cada: media 1100; atual 1000 = 9,09% abaixo
         let c = com_serie("Coca", 1000, &[1200, 1100, 1000]);
-        assert_eq!(desconto(&c), Some(9));
+        assert_eq!((c.media, desconto(&c)), (Some(1100), Some(9)));
         assert!((fracao_desconto(&c) - 100.0 / 1100.0).abs() < 1e-9);
-        // acima da media: sem selo, fracao negativa
-        let c = com_serie("x", 1200, &[1200, 1000]);
-        assert_eq!(desconto(&c), None);
-        // 1200 contra media 1100 = 9,09% acima
-        assert_eq!(acima_da_media(&c), Some(9));
-        assert_eq!(acima_da_media(&com_serie("y", 1000, &[1200, 1000])), None);
+        // um dia de oferta em 30 quase nao muda a media (antes dava +33%)
+        let mut precos = [1000; 30];
+        precos[10] = 500;
+        let c = com_serie("oferta", 1000, &precos);
+        assert_eq!((c.media, acima_da_media(&c)), (Some(983), Some(1)));
+        // acima da media: sem selo verde, fracao negativa
+        let c = com_serie("x", 1200, &[1000, 1200]);
+        assert_eq!((desconto(&c), acima_da_media(&c)), (None, Some(9)));
         assert!(fracao_desconto(&c) < 0.0);
+        assert_eq!(acima_da_media(&com_serie("y", 1000, &[1200, 1000])), None);
         // preco nunca mudou: 0%, sem selo
         assert_eq!(desconto(&com_serie("x", 500, &[500, 500])), None);
-        // sem historico nem estoque: sem selo; o "de" do site nao conta mais
+        // sem historico nem estoque: sem selo; o "de" do site nao conta
         assert_eq!(desconto(&cartao("x", Some(1099), Some(1179))), None);
         assert_eq!(desconto(&cartao("x", None, Some(1099))), None);
-        // o preco atual tambem entra no maximo/minimo
-        let c = com_serie("x", 800, &[1000, 1000]);
-        assert_eq!(desconto(&c), Some(11)); // media 900
+        // loja removida: o preco de agora entra desde a ultima checagem
+        assert_eq!(com_serie("x", 800, &[1000, 1000]).media, Some(900));
+    }
+
+    #[test]
+    fn alvo_falta_de_preco_e_preco_antigo() {
+        let mut c = cartao("x", Some(799), None);
+        assert!(!abaixo_do_alvo(&c));
+        c.alvo = Some(799);
+        assert!(!abaixo_do_alvo(&c), "igual ao alvo nao conta");
+        c.alvo = Some(800);
+        assert!(abaixo_do_alvo(&c));
+        // checado em 16/12 08:00
+        let em = |t: &str| dias(t).expect("data");
+        assert_eq!(preco_antigo(&c, em("2026-12-17T07:59")), None);
+        let dia = preco_antigo(&c, em("2026-12-17T08:01"));
+        assert_eq!(dia.as_deref(), Some("16/12"));
+        c.intervalo_min = Some(2 * 1440);
+        assert_eq!(preco_antigo(&c, em("2026-12-20T07:00")), None);
+        assert!(preco_antigo(&c, em("2026-12-20T09:00")).is_some());
+        c.menor = None;
+        assert_eq!(texto_sem_preco(&c), "Sem estoque nas lojas");
+        c.sem_resposta = 1;
+        assert_eq!(texto_sem_preco(&c), "Aguardando todas as lojas");
+        c.sem_produto = true;
+        assert_eq!(texto_sem_preco(&c), "Nenhuma loja tem o produto");
+        c.quando = None;
+        assert_eq!(texto_sem_preco(&c), "Aguardando a checagem");
+    }
+
+    #[test]
+    fn campanha_com_loja_e_validade() {
+        let mut c = CampanhaCartao {
+            titulo: "Leve 3".into(),
+            lojas: vec!["A".into(), "B".into()],
+            fim: Some("2026-12-31T23:59".into()),
+        };
+        assert_eq!(texto_campanha(&c), "Leve 3 · A, B · até 31/12/2026");
+        c.fim = Some("lixo".into());
+        assert_eq!(texto_campanha(&c), "Leve 3 · A, B");
     }
 
     #[test]
@@ -452,9 +568,9 @@ pub(crate) mod testes {
     #[test]
     fn ordem_com_sem_estoque_no_fim() {
         let cs = [
-            com_serie("B", 900, &[1000]),
+            com_serie("B", 900, &[1000, 900]),
             cartao("A", None, None),
-            com_serie("C", 990, &[1000]),
+            com_serie("C", 990, &[1000, 990]),
         ];
         let mut v: Vec<&Cartao> = cs.iter().collect();
         ordenar(&mut v, Ordem::Desconto);
@@ -467,9 +583,9 @@ pub(crate) mod testes {
     fn desconto_exato_e_mudanca_recente() {
         // 6,9% e 6,1% abaixo da media: o selo mostra 6% nos dois, a ordem respeita a fracao
         let cs = [
-            com_serie("Pouco", 939, &[1061]), // media 1000
-            com_serie("Muito", 931, &[1069]),
-            com_serie("Acima", 1100, &[1000]),
+            com_serie("Pouco", 939, &[1061, 939]), // media 1000
+            com_serie("Muito", 931, &[1069, 931]),
+            com_serie("Acima", 1100, &[1000, 1100]),
         ];
         let mut v: Vec<&Cartao> = cs.iter().collect();
         ordenar(&mut v, Ordem::Desconto);

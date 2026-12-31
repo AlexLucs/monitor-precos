@@ -120,6 +120,11 @@ pub fn reais(c: i64) -> String {
     )
 }
 
+/// "1 queda", "2 quedas", "0 quedas".
+pub fn contar(n: usize, um: &str, varios: &str) -> String {
+    format!("{n} {}", if n == 1 { um } else { varios })
+}
+
 /// Letra sem acento; None para o que nao e ASCII nem letra acentuada conhecida.
 /// Equivale ao NFKD + ASCII do Python para o texto em portugues da API.
 fn sem_acento(c: char) -> Option<char> {
@@ -289,6 +294,13 @@ mod testes {
         assert_eq!(medida_base(&json!(null), "L"), None);
         assert_eq!(medida_base(&json!(0), "L"), None);
         assert_eq!(medida_base(&json!(-500), "ML"), None);
+    }
+
+    #[test]
+    fn contar_no_singular_e_no_plural() {
+        assert_eq!(contar(1, "queda", "quedas"), "1 queda");
+        assert_eq!(contar(0, "queda", "quedas"), "0 quedas");
+        assert_eq!(contar(2, "queda", "quedas"), "2 quedas");
     }
 
     #[test]
