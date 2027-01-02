@@ -17,10 +17,11 @@ defaults:
   run:
     shell: bash
 
-# Dois trabalhos: o que baixa dependencias e compila so le o repositorio; o que cria a
-# Release tem permissao de escrita e nao roda nenhum codigo de terceiros.
+# Os trabalhos que baixam dependencias so leem o repositorio: um testa e outro compila, ao
+# mesmo tempo. O que cria a Release espera os dois darem certo, tem permissao de escrita e
+# nao roda nenhum codigo de terceiros.
 jobs:
-  gerar:
+  testar:
     runs-on: windows-2025
     env:
       CARGO_TERM_COLOR: always
@@ -31,7 +32,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # historico e tags para o changelog
           persist-credentials: false
 
       - name: Confere o número
@@ -50,20 +50,6 @@ jobs:
           cargo update --workspace
 
       - run: cargo test --workspace --locked
-      - run: cargo build --release -p app --locked
-
-      - name: Instalador
-        run: |
-          choco install innosetup --version=6.7.1 --allow-downgrade -y --no-progress
-          ./target/release/monitor-precos.exe --gravar-icone target/monitor-precos.ico
-          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" //DVersao=$VERSAO instalador/monitor-precos.iss
-          cp target/release/monitor-precos.exe "instalador/saida/monitor-precos-$VERSAO-portatil.exe"
-
-      - name: SHA-256
-        run: |
-          cd instalador/saida
-          sha256sum *.exe > SHA256SUMS.txt
-          cat SHA256SUMS.txt
 
       # O cache da main e o unico que todos os PRs enxergam. A Release so guarda, nunca usa:
       # o .exe publicado e sempre compilado do zero.
@@ -85,6 +71,59 @@ jobs:
             target
           key: ${{ steps.chave.outputs.chave }}
           lookup-only: true
+
+      # Uma falha aqui nao impede a Release
+      - name: Guarda o cache para os PRs
+        if: steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.chave.outputs.chave }}
+
+  gerar:
+    runs-on: windows-2025
+    env:
+      CARGO_TERM_COLOR: always
+      VERSAO: ${{ inputs.versao }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # historico e tags para o changelog
+          persist-credentials: false
+
+      - name: Confere o número
+        run: |
+          [[ "$VERSAO" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "versão inválida: $VERSAO"; exit 1; }
+
+      - name: Rust estável
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Versão no Cargo.toml
+        run: |
+          sed -i -E "0,/^version = \".*\"/s//version = \"$VERSAO\"/" Cargo.toml
+          # so os pacotes do projeto mudam no Cargo.lock; as dependencias ficam como estao
+          cargo update --workspace
+
+      - run: cargo build --release -p app --locked
+
+      - name: Instalador
+        run: |
+          choco install innosetup --version=6.7.1 --allow-downgrade -y --no-progress
+          ./target/release/monitor-precos.exe --gravar-icone target/monitor-precos.ico
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" //DVersao=$VERSAO instalador/monitor-precos.iss
+          cp target/release/monitor-precos.exe "instalador/saida/monitor-precos-$VERSAO-portatil.exe"
+
+      - name: SHA-256
+        run: |
+          cd instalador/saida
+          sha256sum *.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Changelog
         run: |
@@ -143,20 +182,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # Por ultimo: uma falha aqui nao impede a Release
-      - name: Guarda o cache para os PRs
-        if: steps.cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ steps.chave.outputs.chave }}
-
   publicar:
-    needs: gerar
+    needs: [testar, gerar]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
