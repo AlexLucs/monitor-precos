@@ -29,7 +29,8 @@ Antes de enviar: `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warn
 
 - [App](../.github/workflows/app.yml): roda fmt, clippy e testes no Windows a cada PR. Pelo botão
   **Run workflow**, gera o `.exe` e o instalador de teste, guardados por 7 dias.
-- [Versão](../.github/workflows/versao.yml): publica uma Release.
+- [Versão](../.github/workflows/versao.yml): publica uma Release. Testa e compila ao mesmo
+  tempo, em dois trabalhos; só publica se os dois derem certo.
 
 ## Imagens do README
 
